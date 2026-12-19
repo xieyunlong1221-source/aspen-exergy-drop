@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aspen 有效能（㶲）分析 · 拖入即出报告</title>
+<link rel="stylesheet" href="/static/ui.css">
+<style>
+body{display:flex;flex-direction:column;min-height:100vh}
+.hero{padding:34px 4px 10px;text-align:center}
+.hero .eyebrow{font-size:12px;font-weight:700;letter-spacing:.14em;color:var(--accent);text-transform:uppercase}
+.hero h1{font-size:clamp(30px,4.4vw,42px);line-height:1.14;letter-spacing:-.035em;font-weight:700;margin:10px 0 12px}
+.hero .lead{font-size:17px;line-height:1.55;color:var(--muted);max-width:640px;margin:0 auto}
+.hero .badge-row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:16px}
+.hero .badge-row span{font-size:12.5px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 13px}
+#resume{display:none;margin-top:22px;align-items:center;gap:16px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--r-lg);padding:18px 20px;box-shadow:var(--shadow-sm)}
+#resume .rinfo{flex:1 1 260px;min-width:0}
+#resume .rtitle{font-size:12px;font-weight:700;letter-spacing:.06em;color:var(--accent);text-transform:uppercase}
+#resume .rline{font-size:17px;font-weight:600;color:var(--ink);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.01em}
+#resume .rmeta{color:var(--faint);font-size:12.5px;margin-left:8px;font-weight:400}
+#resume .rbtns{display:flex;gap:8px;flex-wrap:wrap}
+#zone{position:relative;margin-top:22px;background:var(--card);border:1.5px dashed var(--line-strong);border-radius:24px;
+  padding:46px 24px 42px;text-align:center;cursor:pointer;box-shadow:var(--shadow-sm);
+  transition:transform .35s var(--spring),border-color .2s ease,background-color .2s ease,box-shadow .35s var(--spring)}
+#zone:hover{border-color:var(--accent);box-shadow:var(--shadow-md)}
+#zone.over{border-color:var(--accent);border-style:solid;background:var(--accent-weak);transform:scale(1.008)}
+#zone.busy{pointer-events:none;opacity:.5}
+#zone .ic{width:64px;height:64px;margin:0 auto 16px;border-radius:18px;background:var(--accent-weak);display:flex;align-items:center;justify-content:center}
+#zone .ic svg{width:30px;height:30px;stroke:var(--accent);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#zone h2{font-size:23px;line-height:1.29;letter-spacing:-.025em;margin:0 0 6px;font-weight:700}
+#zone p{color:var(--muted);margin:0;font-size:14.5px}
+#zone p b{color:var(--accent);font-weight:600}
+#zone .exts{margin-top:14px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+#zone .exts span{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 12px;background:var(--card-2)}
+#zone .safe{margin-top:14px;font-size:12.5px;color:var(--faint)}
+#filecard{display:none;margin-top:16px;background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);padding:18px 20px;box-shadow:var(--shadow-sm)}
+#filecard.show{display:block}
+#filecard .frow{display:flex;align-items:center;gap:10px}
+#filecard .fname{font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#filecard .fsize{color:var(--faint);font-size:12.5px;flex:none;margin-left:auto}
+#filecard .bar{height:6px;background:var(--card-2);border-radius:99px;overflow:hidden;margin:14px 0 9px;border:1px solid var(--line)}
+#filecard .bar i{display:block;height:100%;width:2%;background:var(--accent);border-radius:99px;transition:width .45s var(--spring)}
+#filecard .stage{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:13px}
+#filecard .stage .pct{font-variant-numeric:tabular-nums;color:var(--faint);flex:none}
+.spin{width:14px;height:14px;border:2px solid var(--accent-weak);border-top-color:var(--accent);border-radius:50%;
+  display:inline-block;vertical-align:-2px;margin-right:7px;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+#errbox{display:none;margin-top:16px;background:var(--bad-bg);border:1px solid rgba(255,59,48,.3);border-radius:var(--r-lg);padding:18px 20px}
+#errbox h3{margin:0 0 4px;font-size:16px;color:var(--bad);letter-spacing:-.01em}
+#errbox .msg{color:var(--ink);font-size:13.5px;word-break:break-all}
+#errbox ul{margin:10px 0 0;padding-left:18px;color:var(--ink-2);font-size:13px}
+#errbox li{margin:3px 0}
+#recent{display:none;margin-top:18px}
+#recent .rlist{margin-top:8px;border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden;background:var(--card)}
+#recent .row{display:flex;align-items:center;gap:12px;padding:11px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#recent .row:last-child{border-bottom:0}
+#recent .row:hover{background:var(--card-2)}
+#recent .rname{font-weight:600;font-size:14px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:360px}
+#recent .rmeta{font-size:12px;color:var(--faint);white-space:nowrap}
+#recent .rlinks{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.feats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:24px}
+.feat{background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);padding:18px 20px;box-shadow:var(--shadow-sm);
+  transition:transform .35s var(--spring),box-shadow .35s var(--spring)}
+.feat:hover{transform:translateY(-2px);box-shadow:var(--shadow-md)}
+.feat .n{font-size:11.5px;font-weight:700;color:var(--accent);letter-spacing:.12em}
+.feat h3{margin:5px 0 5px;font-size:16.5px;letter-spacing:-.015em;font-weight:700}
+.feat p{margin:0;color:var(--muted);font-size:13px;line-height:1.68}
+.tips{margin-top:26px;padding:16px 18px;background:var(--card);border:1px solid var(--line);border-radius:var(--r-md);color:var(--muted);font-size:12.5px;line-height:1.85}
+.tips b{color:var(--ink);font-weight:600}
+.home-links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:20px}
+@media (max-width:720px){.feats{grid-template-columns:1fr}#recent .rname{max-width:60vw}.hero{padding-top:18px}}
+</style>
+</head>
+<body>
+<div class="ui-head">
+<div class="ui-top">
+  <div class="ui-top-in">
+    <a class="brand" href="/"><span class="logo">㶲</span>Aspen 有效能分析</a>
+    <span class="spacer"></span>
+    <div class="ui-actions"><button type="button" class="btn btn-quiet btn-sm" data-stop-aspen title="结束本机后台运行的 Aspen Plus 进程（AspenPlus.exe / apmain.exe）">停止 Aspen</button></div>
+  </div>
+</div>
+</div>
+
+<main class="wrap-narrow">
+  <section class="hero">
+    <div class="eyebrow">Aspen Plus · Exergy &amp; Energy Analysis</div>
+    <h1>拖入 Aspen 文件，自动出㶲与能量分析报告</h1>
+    <p class="lead">在本机运行模型、读取全部物流与单元，自动算出㶲平衡、能量收支、夹点与余热回收上限、热力学图，并给出结论建议，可导出 Word / Excel。</p>
+    <div class="badge-row">
+      <span>本地运行 · 不上传外网</span>
+      <span>Aspen V14 · ExerPy 0.2.2</span>
+      <span>Word / Excel 一键导出</span>
+    </div>
+  </section>
+
+  <div id="resume" role="region" aria-label="上次分析结果">
+    <div class="rinfo">
+      <div class="rtitle">上次分析结果还在</div>
+      <div class="rline"><span id="rname">—</span><span class="rmeta" id="rmeta"></span></div>
+    </div>
+    <div class="rbtns">
+      <a class="btn btn-primary btn-lg" id="rreport" href="#">打开报告</a>
+    </div>
+  </div>
+
+  <div id="zone" tabindex="0" role="button" aria-label="把 Aspen 文件拖到这里，或点击选择文件">
+    <div class="ic">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5l5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
+    </div>
+    <h2>把 Aspen 文件拖到这里</h2>
+    <p>或 <b>点击选择文件</b>　·　无需配置，自动识别边界与公用工程</p>
+    <div class="exts"><span>.bkp</span><span>.apwz</span><span>.apw</span></div>
+    <div class="safe">本地运行、不上传外网；解析约 15–60 秒，完成后自动进入报告页</div>
+  </div>
+  <input type="file" id="file" accept=".bkp,.apwz,.apw" hidden>
+
+  <div id="filecard" aria-live="polite">
+    <div class="frow">
+      <span class="fname" id="fname">—</span>
+      <span class="fsize" id="fsize"></span>
+    </div>
+    <div class="bar"><i id="bar"></i></div>
+    <div class="stage"><span id="stage"><span class="spin"></span>准备上传…</span><span class="pct" id="pct">0%</span></div>
+  </div>
+
+  <div id="errbox" role="alert">
+    <h3 id="errtitle">分析失败</h3>
+    <div class="msg" id="errmsg"></div>
+    <ul id="hints"></ul>
+    <div style="margin-top:14px"><button class="btn btn-secondary" id="again" type="button">换一个文件重试</button></div>
+  </div>
+
+  <section id="recent" aria-label="最近任务">
+    <div class="hint" style="margin:0 2px">最近任务</div>
+    <div class="rlist" id="recentList"></div>
+  </section>
+
+  <div class="feats">
+    <div class="feat">
+      <div class="n">STEP 01</div>
+      <h3>1　拖入文件</h3>
+      <p>自动用本机 Aspen 跑完模型，补齐㶲属性，读取物流、单元与公用工程数据。</p>
+    </div>
+    <div class="feat">
+      <div class="n">STEP 02</div>
+      <h3>2　自动分析</h3>
+      <p>㶲效率与㶲损排序、能量收支核对、夹点与余热回收上限、9 张热力学图，以及按规则生成的结论与建议。</p>
+    </div>
+    <div class="feat">
+      <div class="n">STEP 03</div>
+      <h3>3　看报告、导出</h3>
+      <p>一页式网页报告（图可放大、按节导航），一键导出 Word（含 AI 分析可选）和包含全部原始数据的 Excel。</p>
+    </div>
+  </div>
+
+  <div class="tips">
+    <b>怎么看</b>　报告是一页式，按顶部「分析顺序」①→⑥ 看：能量收支 → 夹点与余热 → 㶲损失与㶲流 → 经济环境 → 图表 → 边界与诊断；夹点顶部可直接切换 ΔTmin。右下角「?」有名词解释。<br>
+    <b>进阶分析在哪</b>　都在报告页里：先进㶲、塔逐级剖面在「㶲损失与㶲流」章，公用工程链估算在「能量收支」章的折叠工具里。<br>
+    <b>AI 分析（可选）</b>　在下方「AI 设置」或报告页 AI 卡片填 API URL / Key，选模型与思考强度并保存，即可用「AI 填」按钮推荐参数、或导出含 AI 分析的 Word。
+  </div>
+
+  <section class="card" id="aiCard" aria-label="AI 设置">
+    <h2>AI 设置 <span class="tag">API URL / Key / 模型 / 思考强度</span></h2>
+    <p class="hint">配置一次全站通用（保存到本机 <code>app/ai_defaults.json</code>）；报告页里每处「AI 填」按钮与「导出 Word（含 AI 分析）」都用这套配置。不配也能用——没有 AI 的分析照样出。</p>
+    <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      <label>API URL<input id="ai_url" placeholder="https://api.deepseek.com/v1"></label>
+      <label>API Key<input id="ai_key" type="password" placeholder="sk-…"></label>
+      <label>模型<select id="ai_model"><option value="">（填写 Key 后点「拉取模型列表」）</option></select></label>
+      <label>思考强度<select id="ai_effort"><option>high</option><option>max</option><option>medium</option><option>low</option><option>off</option></select></label>
+    </div>
+    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button type="button" class="btn btn-secondary btn-sm" id="aiModelsBtn">拉取模型列表</button>
+      <button type="button" class="btn btn-primary btn-sm" id="aiSaveBtn">保存为默认配置</button>
+      <span class="hint" id="aiState" style="margin:0"></span>
+    </div>
+  </section>
+
+  <footer class="ui-foot">Aspen Plus V14 · ExerPy 0.2.2 · 本地服务 127.0.0.1</footer>
+</main>
+
+<script src="/static/ui.js"></script>
+<script>
+const zone = document.getElementById("zone");
+const fileInput = document.getElementById("file");
+const filecard = document.getElementById("filecard");
+const errbox = document.getElementById("errbox");
+const bar = document.getElementById("bar");
+const stageEl = document.getElementById("stage");
+const pctEl = document.getElementById("pct");
+const fnameEl = document.getElementById("fname");
+const fsizeEl = document.getElementById("fsize");
+let pollTimer = null;
+
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
+function humanSize(n){ n=Number(n)||0; const u=["B","KB","MB","GB"]; let i=0; while(n>=1024&&i<3){n/=1024;i++;} return n.toFixed(1)+" "+u[i]; }
+function resetUI(){
+  if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
+  filecard.classList.remove("show"); errbox.style.display="none";
+  zone.classList.remove("busy"); bar.style.width="2%"; pctEl.textContent="0%";
+  stageEl.innerHTML='<span class="spin"></span>准备上传…';
+}
+function showError(data){
+  zone.classList.remove("busy");
+  errbox.style.display="block";
+  document.getElementById("errtitle").textContent = data.error_title || "分析失败";
+  document.getElementById("errmsg").textContent = data.error || "未知错误";
+  const ul = document.getElementById("hints"); ul.innerHTML="";
+  (data.hints || []).forEach(h => { const li=document.createElement("li"); li.textContent=h; ul.appendChild(li); });
+  if(!(data.hints || []).length) ul.style.display = "none"; else ul.style.display = "";
+  filecard.classList.remove("show");
+}
+async function poll(job){
+  try{
+    const r = await fetch("/api/status?job=" + encodeURIComponent(job));
+    const s = await r.json();
+    if(typeof s.progress === "number"){ bar.style.width = s.progress + "%"; pctEl.textContent = s.progress + "%"; }
+    if(s.state === "error"){ if(pollTimer){clearInterval(pollTimer); pollTimer=null;} showError(s); return; }
+    if(s.state === "done"){
+      if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
+      bar.style.width = "100%"; pctEl.textContent = "100%";
+      stageEl.innerHTML = "完成，正在打开报告…";
+      try{ localStorage.setItem("exergy_last_job", job); }catch(e){}
+      location.href = s.report || ("/report/" + job + "/report.html");
+      return;
+    }
+    if(s.stage){ stageEl.innerHTML = '<span class="spin"></span>' + s.stage; }
+  }catch(e){ /* 网络抖动下一次再试 */ }
+}
+async function upload(file){
+  const okExt = /\.(bkp|apwz|apw)$/i.test(file.name);
+  if(!okExt){ resetUI(); showError({error_title:"文件类型不支持", error:"请拖入 .bkp / .apwz / .apw 文件（收到：" + file.name + "）", hints:[]}); return; }
+  resetUI();
+  const rz = document.getElementById("resume"); if(rz) rz.style.display = "none";
+  const rc = document.getElementById("recent"); if(rc) rc.style.display = "none";
+  zone.classList.add("busy");
+  filecard.classList.add("show");
+  fnameEl.textContent = file.name;
+  fsizeEl.textContent = humanSize(file.size);
+  stageEl.innerHTML = '<span class="spin"></span>正在上传文件…';
+  let resp;
+  try{
+    resp = await fetch("/api/upload?name=" + encodeURIComponent(file.name), {method:"POST", body:file});
+  }catch(e){ showError({error_title:"上传失败", error:String(e), hints:["确认本机服务窗口仍在运行（不要关闭黑色命令行窗口）。"]}); return; }
+  if(!resp.ok){ let t=""; try{t=await resp.text();}catch(e){} showError({error_title:"上传失败", error:"HTTP " + resp.status + " " + t, hints:[]}); return; }
+  const data = await resp.json();
+  stageEl.innerHTML = '<span class="spin"></span>排队中…';
+  poll(data.job);
+  pollTimer = setInterval(() => poll(data.job), 700);
+}
+zone.addEventListener("click", () => fileInput.click());
+zone.addEventListener("keydown", (e) => { if(e.key==="Enter"||e.key===" "){ e.preventDefault(); fileInput.click(); } });
+fileInput.addEventListener("change", () => { if(fileInput.files[0]) upload(fileInput.files[0]); fileInput.value=""; });
+["dragenter","dragover"].forEach(ev => zone.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); zone.classList.add("over"); }));
+["dragleave","drop"].forEach(ev => zone.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); zone.classList.remove("over"); }));
+zone.addEventListener("drop", (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if(f) upload(f); });
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+document.getElementById("again").addEventListener("click", resetUI);
+
+/* 上次分析结果 + 最近任务：返回首页不丢已有分析 */
+async function loadResume(){
+  try{
+    const r = await fetch("/api/jobs");
+    const d = await r.json();
+    const jobs = d.jobs || [];
+    const ok = j => j && j.state === "done" && j.has_report;
+    const qs = new URLSearchParams(location.search);
+    const cands = [];
+    if(qs.get("job")) cands.push(qs.get("job"));
+    let lj = null; try{ lj = localStorage.getItem("exergy_last_job"); }catch(e){}
+    if(lj) cands.push(lj);
+    let pick = null;
+    for(const id of cands){ const j = jobs.find(x => x.job === id); if(ok(j)){ pick = j; break; } }
+    if(!pick) pick = jobs.find(ok) || null;
+    if(!pick) return;
+    document.getElementById("rname").textContent = pick.filename || pick.job;
+    document.getElementById("rmeta").textContent = pick.job + " · " + (pick.updated || pick.uploaded || "");
+    document.getElementById("rreport").href = "/report/" + pick.job + "/report.html";
+    document.getElementById("resume").style.display = "flex";
+    try{ localStorage.setItem("exergy_last_job", pick.job); }catch(e){}
+    // 最近任务列表（最多 5 条，排除当前 featured）
+    const rest = jobs.filter(j => ok(j) && j.job !== pick.job).slice(0, 5);
+    if(rest.length){
+      const box = document.getElementById("recentList");
+      box.innerHTML = rest.slice(0, 5).map(j => {
+        const id = encodeURIComponent(j.job);
+        return '<div class="row"><span class="rname">' + esc(j.filename || j.job) + '</span>' +
+          '<span class="rmeta">' + esc(j.job) + ' · ' + esc(j.updated || j.uploaded || '') + '</span>' +
+          '<span class="rlinks"><a class="btn btn-sm btn-primary" href="/report/' + id + '/report.html">报告</a></span></div>';
+      }).join("");
+      document.getElementById("recent").style.display = "block";
+    }
+  }catch(e){}
+}
+// ---- AI 设置（首页全局配置）----
+const aiState = document.getElementById("aiState");
+function aiSetModels(models, selId){
+  const sel = document.getElementById("ai_model");
+  if(!sel) return;
+  const list = (models || []).filter(m => m && (m.id || typeof m === "string")).map(m => (typeof m === "string") ? {id:m, name:m, efforts:[]} : m);
+  if(!list.length) return;
+  sel.innerHTML = list.map(m => '<option value="' + esc(m.id) + '">' + esc((m.name || m.id) + "（" + m.id + "）") + '</option>').join("");
+  if(selId && list.some(m => m.id === selId)) sel.value = selId;
+}
+function aiFillEfforts(){
+  const sel = document.getElementById("ai_model"), ef = document.getElementById("ai_effort");
+  if(!sel || !ef) return;
+  const m = (window.__aiModels || []).find(x => String(x.id) === String(sel.value));
+  const list = (m && m.efforts && m.efforts.length) ? m.efforts.slice() : ["low","medium","high","max","off"];
+  const cur = ef.value;
+  ef.innerHTML = list.map(e => '<option value="' + esc(e) + '">' + esc(e) + '</option>').join("");
+  if(list.indexOf(cur) >= 0) ef.value = cur;
+  else if(m && m.default_effort && list.indexOf(m.default_effort) >= 0) ef.value = m.default_effort;
+  else if(list.indexOf("high") >= 0) ef.value = "high";
+}
+(async function loadAi(){
+  try{
+    const d = await (await fetch("/api/ai_defaults")).json();
+    if(d.url) document.getElementById("ai_url").value = d.url;
+    if(d.key) document.getElementById("ai_key").value = d.key;
+    window.__aiModels = d.models || [];
+    aiSetModels(window.__aiModels, d.model);
+    if(d.reasoning_effort) document.getElementById("ai_effort").value = d.reasoning_effort;
+    aiFillEfforts();
+  }catch(e){}
+})();
+document.getElementById("ai_model").addEventListener("change", aiFillEfforts);
+document.getElementById("aiModelsBtn").addEventListener("click", async () => {
+  const url = document.getElementById("ai_url").value.trim();
+  const key = document.getElementById("ai_key").value.trim();
+  if(!url || !key){ aiState.textContent = "先填 API URL 和 API Key"; return; }
+  aiState.textContent = "拉取模型列表…";
+  try{
+    const r = await fetch("/api/ai_models", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({url, key})});
+    const d = await r.json();
+    if(!d.ok){ aiState.textContent = "失败：" + (d.error || r.status); return; }
+    const list = (d.models || []).map(m => (typeof m === "string") ? {id:m, name:m, efforts:[]} : m);
+    if(list.length) window.__aiModels = list;
+    aiSetModels(list);
+    aiFillEfforts();
+    aiState.textContent = "已拉到 " + list.length + " 个模型";
+  }catch(e){ aiState.textContent = "失败：" + e; }
+});
+document.getElementById("aiSaveBtn").addEventListener("click", async () => {
+  const payload = {
+    url: document.getElementById("ai_url").value.trim(),
+    key: document.getElementById("ai_key").value.trim(),
+    model: document.getElementById("ai_model").value,
+    reasoning_effort: document.getElementById("ai_effort").value,
+    models: window.__aiModels || []
+  };
+  aiState.textContent = "保存中…";
+  try{
+    const r = await fetch("/api/ai_defaults_save", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload)});
+    const d = await r.json();
+    aiState.textContent = d.ok ? "✓ 已保存，全站 AI 功能即用这套配置" : ("失败：" + (d.error || r.status));
+  }catch(e){ aiState.textContent = "失败：" + e; }
+});
+
+loadResume();
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+app/ai_defaults.json
+jobs/
+.venv/
+__pycache__/
+*.pyc
+*.log
+.workbuddy/
+*.zip
