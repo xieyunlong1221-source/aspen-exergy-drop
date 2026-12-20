@@ -29,7 +29,9 @@ import report as report_mod
 # 状态 / 日志
 # --------------------------------------------------------------------------- #
 def _now() -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S")
+    # 带毫秒：前端用 updated 变化判断重算完成，秒级精度在小模型同秒完成时会误判超时
+    t = time.time()
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) + f".{int((t % 1.0) * 1000):03d}"
 
 
 class Job:
@@ -136,9 +138,17 @@ def patch_units() -> None:
     _orig_convert = getattr(eu, "convert", None)
     if _orig_convert is not None and not getattr(eu, "_psig_patched", False):
         def _convert_psig(value, from_unit, to_unit):
+            fu = str(from_unit or "").strip().lower()
+            tu = str(to_unit or "").strip().lower()
             try:
-                if str(from_unit or "").strip().lower() == "psig":
-                    return _orig_convert(float(value) + 14.6959, "psi", to_unit)
+                if fu == tu:
+                    return _orig_convert(value, from_unit, to_unit)
+                if fu == "psig":
+                    value = float(value) + 14.6959
+                    from_unit = "psi"
+                if tu == "psig":
+                    v = _orig_convert(value, from_unit, "psi")
+                    return float(v) - 14.6959
             except Exception:
                 pass
             return _orig_convert(value, from_unit, to_unit)
@@ -207,14 +217,17 @@ def _get(c, key):
     return getattr(c, key, None)
 
 
-def auto_boundary(connections) -> dict:
+def auto_boundary(connections, heat_names=None) -> dict:
     """拓扑自动边界（与交付参考口径一致）：
       - 无上游（source=None）的连接 → E_F['inputs']（外部进料 / 蒸汽等公用工程输入）
       - 无下游（target=None）的 物料 连接 → E_P['inputs']（产品）；零流量（E=0 且 m<=0）跳过
       - 无下游的 热/功 连接 → E_L['inputs']（冷却水带走热㶲、分相器散热等排向环境的损失）
       - ExerPy 约定：E = inputs − outputs；E_L 也按 inputs 计正损失。
+    heat_names：热项连接名集合（来自 energy_summary.terms / ean._energy_terms）。
+    parsed.json 不持久化 `_is_heat` 标记，重算时必须靠 heat_names 区分「热输出→E_L」与「轴功输出→E_P」。
     """
     feeds, products, losses = [], [], []
+    hn = {str(x) for x in (heat_names or ())}
     for name, c in connections.items():
         if not isinstance(c, dict):
             continue
@@ -231,6 +244,9 @@ def auto_boundary(connections) -> dict:
                     m, E = 0.0, 0.0
                 if m > 0 or abs(E) > 1e-9:
                     products.append(name)
+            elif kind == "power" and not (c.get("_is_heat") or str(name) in hn):
+                # 轴功/电功输出（透平、膨胀机、发电机）是有用产品 → E_P（热项输出才进 E_L）
+                products.append(name)
             else:
                 losses.append(name)
     return {
@@ -252,9 +268,10 @@ def _clean_boundary(b: dict | None) -> dict:
     return out
 
 
-def _merge_boundary(stored: dict, auto: dict, connections: dict) -> dict:
+def _merge_boundary(stored: dict, auto: dict, connections: dict, heat_names=None) -> dict:
     """重算时合并已保存边界与自动边界：丢弃已不存在的连接名；自动识别出的新连接（旧保存里没有的）补入对应分组。"""
     conns = connections or {}
+    hn = {str(x) for x in (heat_names or ())}
     all_saved = set()
     for key in ("E_F", "E_P", "E_L"):
         part = (stored or {}).get(key) or {}
@@ -274,6 +291,20 @@ def _merge_boundary(stored: dict, auto: dict, connections: dict) -> dict:
                     o[k].append(sx)
                     all_saved.add(sx)
         out[key] = o
+    # 轴功输出（非热 power 连接）按新口径归 E_P：把旧保存边界里放在 E_L/E_F 的此类连接迁回 E_P
+    try:
+        for x in (auto or {}).get("E_P", {}).get("inputs", []) or []:
+            sx = str(x)
+            c = conns.get(sx) or {}
+            if isinstance(c, dict) and c.get("kind") == "power" and not (c.get("_is_heat") or sx in hn):
+                for k in ("E_L", "E_F"):
+                    for kk in ("inputs", "outputs"):
+                        if sx in out[k][kk]:
+                            out[k][kk] = [y for y in out[k][kk] if y != sx]
+                if sx not in out["E_P"]["inputs"]:
+                    out["E_P"]["inputs"].append(sx)
+    except Exception:
+        pass
     return _clean_boundary(out)
 
 
@@ -1069,6 +1100,17 @@ def reclassify_system_exergy(ean, boundary: dict, terms: list | None = None) -> 
     ean.E_L = float(E_L_new)
     ean.E_D = ean.E_F - ean.E_P - ean.E_L
     ean.epsilon = (ean.E_P / ean.E_F) if ean.E_F else None
+    # 系统 E_F / E_D 已被重分类改写 → 部件 y = E_D/E_F、y* = E_D/E_D,sys 必须同步重算，
+    # 否则 Σy + E_L/E_F + ε ≠ 100%（含低温冷量㶲或轴功输出的流程）
+    try:
+        for _comp in (getattr(ean, "components", {}) or {}).values():
+            _ed = getattr(_comp, "E_D", None)
+            if _ed is None:
+                continue
+            _comp.y = (_ed / ean.E_F) if ean.E_F else None
+            _comp.y_star = (_ed / ean.E_D) if ean.E_D else None
+    except Exception:
+        pass
     detail = {
         "E_F": {"material_feeds_kW": round(cats["mat_in"] / 1000.0, 2),
                 "heat_input_kW": round(cats["heat_in"] / 1000.0, 2),
@@ -1133,12 +1175,28 @@ def write_energy_summary(job, ean, boundary: dict) -> dict:
                     out.append(nm)
         return out
 
-    feeds = _mat_names(boundary.get("E_F"))
-    prods = _mat_names(boundary.get("E_P"))
-    h_in, h_out = _mh(feeds), _mh(prods)
-    dH = h_out - h_in
     comp_names = set((getattr(ean, "components", {}) or {}).keys())
     conns_all = getattr(ean, "connections", {}) or {}
+    # 第一定律控制体与 F/P/L 分类无关：ΔH 直接按拓扑边界取所有外部物料流——
+    # 无上游（src 为 None 或不在部件集合）计入 h_in；无下游（tgt 为 None 或不在部件集合）计入 h_out。
+    # 这样边界里划到 E_L 的烟气/废水/放空气也自动计入，且不依赖 inputs/outputs 的符号写法。
+    feeds, prods = [], []
+    h_in = h_out = 0.0
+    for cn, c in conns_all.items():
+        if not isinstance(c, dict) or (c.get("kind") or "material") != "material":
+            continue
+        try:
+            mh = float(c.get("m") or 0.0) * float(c.get("h") or 0.0)
+        except Exception:
+            continue
+        src, tgt = c.get("source_component"), c.get("target_component")
+        if tgt is None or tgt not in comp_names:
+            h_out += mh / 1000.0
+            prods.append(str(cn))
+        if src is None or src not in comp_names:
+            h_in += mh / 1000.0
+            feeds.append(str(cn))
+    dH = h_out - h_in
     term_names = {str(t.get("connection")) for t in terms if isinstance(t, dict)}
     hot = cold = internal_tr = 0.0
     for t in terms:
@@ -1385,7 +1443,20 @@ def run(job_dir: Path, reanalyze: bool) -> None:
                 job.note(f"保存解析结果 JSON 失败（不影响本次报告）：{e}")
 
         # --- 边界 ---
-        auto = auto_boundary(ean.connections)
+        # 热项连接名（parsed.json 不存 _is_heat：新解析取 ean._energy_terms，重算取 energy_summary.json 的 terms）
+        heat_names: set = set()
+        try:
+            _terms_b = getattr(ean, "_energy_terms", None)
+            if not _terms_b:
+                try:
+                    _terms_b = json.loads((job.dir / "energy_summary.json").read_text(encoding="utf-8")).get("terms") or []
+                except Exception:
+                    _terms_b = []
+            heat_names = {str(t.get("connection")) for t in _terms_b
+                          if isinstance(t, dict) and t.get("connection")}
+        except Exception:
+            heat_names = set()
+        auto = auto_boundary(ean.connections, heat_names)
         auto_path = job.dir / "auto_boundary.json"
         auto_path.write_text(json.dumps(auto, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -1394,7 +1465,7 @@ def run(job_dir: Path, reanalyze: bool) -> None:
         if reanalyze and bpath.is_file():
             try:
                 boundary = _merge_boundary(_clean_boundary(json.loads(bpath.read_text(encoding="utf-8"))), auto,
-                                           ean.connections)
+                                           ean.connections, heat_names)
             except Exception:
                 boundary = auto
         boundary = _clean_boundary(boundary)
