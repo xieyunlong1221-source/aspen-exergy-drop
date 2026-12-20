@@ -319,7 +319,7 @@ function aiFillEfforts(){
   try{
     const d = await (await fetch("/api/ai_defaults")).json();
     if(d.url) document.getElementById("ai_url").value = d.url;
-    if(d.key) document.getElementById("ai_key").value = d.key;
+    if(d.has_key) document.getElementById("ai_key").placeholder = "已保存于本机（不回显）；留空不改，填写则覆盖";
     window.__aiModels = d.models || [];
     aiSetModels(window.__aiModels, d.model);
     if(d.reasoning_effort) document.getElementById("ai_effort").value = d.reasoning_effort;
