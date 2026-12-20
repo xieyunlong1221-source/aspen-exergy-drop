@@ -46,6 +46,61 @@ def _fnum(v):
     except Exception:
         return v
 
+def _temp_to_c(v, u):
+    if v is None:
+        return None
+    uu = str(u or "").strip().lower()
+    try:
+        v = float(v)
+    except Exception:
+        return None
+    if uu in ("f", "degf"):
+        return (v - 32.0) * 5.0 / 9.0
+    if uu in ("k", "degk"):
+        return v - 273.15
+    return v
+
+
+def _press_to_bar(v, u):
+    if v is None:
+        return None
+    uu = str(u or "").strip().lower()
+    try:
+        v = float(v)
+    except Exception:
+        return None
+    f = {"bar": 1.0, "kpa": 0.01, "mpa": 10.0, "pa": 1e-5, "atm": 1.01325,
+         "psia": 0.0689476, "psi": 0.0689476, "mmhg": 0.00133322}
+    return v * f.get(uu, 1.0)
+
+
+def _flow_to_kmolh(v, u):
+    if v is None:
+        return None
+    uu = str(u or "").strip().lower().replace(" ", "")
+    try:
+        v = float(v)
+    except Exception:
+        return None
+    f = {"kmol/hr": 1.0, "kmol/h": 1.0, "kgmol/hr": 1.0, "mol/hr": 1e-3, "mol/h": 1e-3,
+         "kmol/s": 3600.0, "kmol/sec": 3600.0, "lbmol/hr": 0.45359237, "lbmol/h": 0.45359237,
+         "lbmol/s": 1632.93, "lbmol/sec": 1632.93}
+    return v * f.get(uu, 1.0)
+
+
+def _power_to_kw(v, u):
+    if v is None:
+        return None
+    uu = str(u or "").strip().lower().replace(" ", "")
+    try:
+        v = float(v)
+    except Exception:
+        return None
+    f = {"kw": 1.0, "w": 1e-3, "j/s": 1e-3, "mw": 1e3, "btu/hr": 0.293071, "btu/h": 0.293071,
+         "cal/sec": 0.004184, "cal/s": 0.004184, "kcal/hr": 1.163, "kcal/h": 1.163, "gj/hr": 277777.78}
+    return v * f.get(uu, 1.0)
+
+
 
 def build_tables_xlsx(job: Path) -> dict:
     from openpyxl import Workbook
@@ -451,10 +506,9 @@ def build_tables_xlsx(job: Path) -> dict:
             _nm = str(_x.get("Component", "")).strip()
             if _nm.upper() == "TOT":
                 continue
-            _efv = _fnum(_x.get("E_F [kW]"))
             _yv = _fnum(_x.get("y [%]"))
-            if _efv is None or _yv is None:
-                continue
+            if _yv is None:
+                continue        # 耗散部件（如 Valve）E_F 为空/NaN 但 E_D、y 有效，不能因 E_F 缺失被跳过
             _items.append((_nm, _fnum(_x.get("E_D [kW]")), _yv))
         _items.sort(key=lambda t: -(t[2] or 0.0))
         _rows = [["起始", "㶲输入 E_F", "E_F", _EF_tot, 100.0, 100.0, _EF_tot]]
@@ -620,13 +674,14 @@ def build_tables_xlsx(job: Path) -> dict:
             ["净功输入 W_net [kW]", en.get("net_work_in_kW")],
             ["机械/电机损失 [kW]", en.get("mechanical_loss_total_kW")],
             ["进出料焓变 ΔH [kW]", en.get("stream_enthalpy_change_kW")],
-            ["闭合残差 ΔH − Q_net − W_net + 机械损失 [kW]", en.get("closure_residual_kW")],
+            ["闭合残差 Q_net + W_net − 机械损失 − ΔH [kW]", en.get("closure_residual_kW")],
             ["闭合残差相对值", en.get("closure_residual_rel")],
             ["系统熵产率 S_gen [kW/K]", en.get("entropy_generation_total_kW_k") or en.get("entropy_generation_total_kW_K")],
             ["参考温度 T0 [K]", en.get("T0_K")],
         ]
         r = write_table(ws, 3, ["项目", "数值"], krows, widths=[34, 40])
         terms = en.get("terms") or []
+        _rr = r
         if terms:
             th = ["连接", "设备", "类型", "方向", "热负荷 [kW]", "温度 [°C]", "热㶲 [kW]", "公用工程", "模式"]
             trow = [[t.get("connection"), t.get("block"), t.get("type"),
@@ -634,16 +689,17 @@ def build_tables_xlsx(job: Path) -> dict:
                      _fnum(t.get("duty_kW")), _fnum(t.get("temperature_C")), _fnum(t.get("exergy_kW")),
                      t.get("utility") or "—", t.get("mode")]
                     for t in terms]
-            r2 = write_table(ws, r + 2, th, trow,
-                             numfmt={5: "#,##0.00", 6: "#,##0.0", 7: "#,##0.00"},
-                             widths=[16, 12, 18, 10, 14, 12, 12, 16, 14])
-            works = en.get("works") or []
-            if works:
-                wh = ["功/电连接", "设备", "方向", "功率 [kW]"]
-                wrow = [[w.get("connection"), w.get("block"),
-                         "功入" if w.get("direction") == "in" else "功出", _fnum(w.get("power_kW"))]
-                        for w in works]
-                write_table(ws, r2 + 2, wh, wrow, numfmt={4: "#,##0.00"}, widths=[20, 14, 8, 16])
+            _rr = write_table(ws, r + 2, th, trow,
+                              numfmt={5: "#,##0.00", 6: "#,##0.0", 7: "#,##0.00"},
+                              widths=[16, 12, 18, 10, 14, 12, 12, 16, 14])
+        # 功/电连接表独立于热项（纯热泵/压缩制冷等无外部热项的流程也要输出）
+        works = en.get("works") or []
+        if works:
+            wh = ["功/电连接", "设备", "方向", "功率 [kW]"]
+            wrow = [[w.get("connection"), w.get("block"),
+                     "功入" if w.get("direction") == "in" else "功出", _fnum(w.get("power_kW"))]
+                    for w in works]
+            write_table(ws, _rr + 2, wh, wrow, numfmt={4: "#,##0.00"}, widths=[20, 14, 8, 16])
 
     # 6.6) 夹点分析与能量指标（energy_analysis.json）
     try:
@@ -838,8 +894,9 @@ def build_tables_xlsx(job: Path) -> dict:
         if rj.is_file():
             rd = json.loads(rj.read_text(encoding="utf-8"))
             ws = wb.create_sheet("塔逐级剖面")
-            hdr = ["塔", "级", "T [°C]", "p [bar]", "L [kmol/h]", "V [kmol/h]", "hL", "hV",
-                   "Q [kW]", "E_D [kW]", "Q 单位", "进料/反应标记"]
+            # 全部换算成标准单位（°C / bar / kmol·h⁻¹ / kW）；优先取 stages_exergy.rows 的标准字段，缺则按 units 换算
+            hdr = ["塔", "级", "T [°C]", "p [bar]", "L [kmol/h]", "V [kmol/h]", "Q [kW]",
+                   "E_D [kW]", "S_gen [W/K]", "进料/反应标记"]
             rows = []
             for b in rd.get("blocks") or []:
                 blk = str(b.get("block", ""))
@@ -847,13 +904,26 @@ def build_tables_xlsx(job: Path) -> dict:
                 sr = {r.get("stage"): r for r in ((b.get("stages_exergy") or {}).get("rows") or [])}
                 for r in b.get("rows") or []:
                     e = sr.get(r.get("stage")) or {}
-                    rows.append([blk, r.get("stage"), _fnum(r.get("B_TEMP")), _fnum(r.get("B_PRES")),
-                                 _fnum(r.get("LIQ_FLOW")), _fnum(r.get("VAP_FLOW")), _fnum(r.get("LIQ_ENTH")),
-                                 _fnum(r.get("VAP_ENTH")), _fnum(r.get("DUTY")), _fnum(e.get("E_D_kW")),
-                                 str(u.get("DUTY") or ""), str(e.get("flag") or "")])
+                    T = e.get("T_C")
+                    if T is None:
+                        T = _temp_to_c(r.get("B_TEMP"), u.get("B_TEMP"))
+                    P = e.get("P_bar")
+                    if P is None:
+                        P = _press_to_bar(r.get("B_PRES"), u.get("B_PRES"))
+                    L = e.get("L_kmolh")
+                    if L is None:
+                        L = _flow_to_kmolh(r.get("LIQ_FLOW"), u.get("LIQ_FLOW"))
+                    V = e.get("V_kmolh")
+                    if V is None:
+                        V = _flow_to_kmolh(r.get("VAP_FLOW"), u.get("VAP_FLOW"))
+                    Q = e.get("Q_kW")
+                    if Q is None:
+                        Q = _power_to_kw(r.get("DUTY"), u.get("DUTY"))
+                    rows.append([blk, r.get("stage"), _fnum(T), _fnum(P), _fnum(L), _fnum(V), _fnum(Q),
+                                 _fnum(e.get("E_D_kW")), _fnum(e.get("Sgen_W_K")), str(e.get("flag") or "")])
             write_table(ws, 1, hdr, rows, numfmt={3: "0.00", 4: "0.0000", 5: "#,##0.0", 6: "#,##0.0",
-                                                  7: "#,##0.0", 8: "#,##0.0", 9: "#,##0.00", 10: "#,##0.0000"},
-                        widths=[12, 6, 10, 10, 12, 12, 12, 12, 12, 12, 10, 26])
+                                                  7: "#,##0.00", 8: "#,##0.0000", 9: "#,##0.00"},
+                        widths=[12, 6, 10, 10, 12, 12, 12, 12, 12, 30])
             notes_rad = []
             for b in rd.get("blocks") or []:
                 st = b.get("stages_exergy") or {}
@@ -887,7 +957,7 @@ def build_tables_xlsx(job: Path) -> dict:
                 rows = [[str(x.get("component", "")), _fnum(x.get("E_D")), _fnum(x.get("E_D_UN")), _fnum(x.get("E_D_AV")),
                          _fnum(x.get("E_D_EN")), _fnum(x.get("E_D_EX")), _fnum(x.get("E_D_MEX")),
                          "自动理想化" if x.get("auto") else "实际值"] for x in rows_a]
-            write_table(ws, 1, hdr, rows, numfmt={i: "#,##0.0000" for i in range(2, len(hdr))}, widths=[16, 14, 14, 16, 14, 14, 18, 12])
+            write_table(ws, 1, hdr, rows, numfmt={i: "#,##0.0000" for i in range(2, len(hdr) + 1)}, widths=[16, 14, 14, 16, 14, 14, 18, 12])
         except Exception:
             pass
 
