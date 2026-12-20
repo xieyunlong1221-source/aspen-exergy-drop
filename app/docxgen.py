@@ -52,7 +52,10 @@ def _fnum(v, default=None):
     try:
         if v is None or str(v).strip() == "":
             return default
-        return float(v)
+        x = float(v)
+        if x != x or x in (float("inf"), float("-inf")):
+            return default
+        return x
     except Exception:
         return default
 
@@ -747,9 +750,10 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
     # ---------- KPI 行 ----------
     k = data["kpi"]
     kpi_headers = ["㶲效率 ε", "输入㶲 E_F [kW]", "产品㶲 E_P [kW]", "㶲损 E_D [kW]", "㶲损失 E_L [kW]"]
+    _keps = _fnum(k.get("eps"))
     kpi_vals = [
-        ("—" if k["eps"] is None else f"{float(k['eps']):.1f}%"),
-        _fmt(k["E_F"], 1), _fmt(k["E_P"], 1), _fmt(k["E_D"], 1), _fmt(k["E_L"], 1),
+        ("—" if _keps is None else f"{_keps:.1f}%"),
+        _fmt(_fnum(k.get("E_F")), 1), _fmt(_fnum(k.get("E_P")), 1), _fmt(_fnum(k.get("E_D")), 1), _fmt(_fnum(k.get("E_L")), 1),
     ]
     _table(doc, kpi_headers, [kpi_vals], widths=[3.3, 3.3, 3.3, 3.3, 3.3], font_size=10,
            align_right_from=0, header_fill=ACCENT_WEAK, header_color="1D2129", zebra=False)
@@ -768,7 +772,7 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
     if data["relaxed"]:
         _callout(doc, "放宽口径：",
                  "本流程含仍未识别的单元类型（ExerPy 与扩展单元库都未覆盖），按「黑箱部件」纳入㶲平衡："
-                 "E_F = 入口物流㶲 + 热入，E_P = 出口物流㶲 + 热出，E_D = E_F − E_P；化学㶲按 Aspen DBNAME 映射 Ahrendts 库自算；"
+                 "E_F = 入口物流㶲 + 热入，E_P = 出口物流㶲 + 热出，E_D = E_F − E_P；化学㶲按元素化学㶲严格式 e_tot=(h−T0·s)+ΣN_e·b_e 自算（e_CH = e_tot − e_PH）；"
                  "零流量流股按 0 补齐；逐股热/机械㶲拆分不可用时按物理㶲整体计算。以上近似可能使系统闭合校验出现偏差，"
                  "结果适合流程级筛查与部件排序，正式引用前请复核（详见文末「模型信息与诊断」）。")
     if data.get("extended"):
@@ -776,7 +780,7 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
         ext_body = ext_note.replace("已扩展 ExerPy 未内置单元（按单元类型建模）：", "")
         _callout(doc, "扩展单元模型：",
                  "ExerPy 未内置的 Aspen 单元已按单元类型建模（非黑箱）：" + ext_body
-                 + "逐级塔内㶲损仍可在「高级分析」② 中单独计算。", fill="EEF4FF", ink="1D4DBF")
+                 + "逐级塔内㶲损可在报告页「㶲损失与㶲流」章的「塔逐级剖面」中单独计算。", fill="EEF4FF", ink="1D4DBF")
 
     sec_no = [0]
 
@@ -873,7 +877,7 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
             ["净功输入 W_net（W_in − W_out）", f"{_fmt(_fnum(en.get('net_work_in_kW')), 1)} kW"],
             ["机械/电机损失（轴端−物流焓差）", f"{_fmt(_fnum(en.get('mechanical_loss_total_kW')), 1)} kW"],
             ["进出料焓变 ΔH（产品 − 进料）", f"{_fmt(_fnum(en.get('stream_enthalpy_change_kW')), 1)} kW"],
-            ["第一定律闭合残差（ΔH − Q_net − W_net + 机械损失）", f"{_fmt(_fnum(en.get('closure_residual_kW')), 1)} kW（"
+            ["第一定律闭合残差（Q_net + W_net − 机械损失 − ΔH）", f"{_fmt(_fnum(en.get('closure_residual_kW')), 1)} kW（"
              + (f"{100 * (_fnum(en.get('closure_residual_rel')) or 0):.2f}%" if en.get('closure_residual_rel') is not None else "—") + "）"],
             ["系统熵产率 S_gen = E_D/T0", f"{_fmt(_fnum(en.get('entropy_generation_total_kW_K')), 2)} kW/K"],
         ]
@@ -901,8 +905,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
             ["最大热回收量 R", f"{_fmt(_fnum(pin.get('heat_recovery')), 2)} kW"
              + (f"（占热流总放热 {100 * float(pin.get('heat_recovery_ratio')):.1f}%）" if pin.get("heat_recovery_ratio") is not None else "")],
             ["夹点温位 T*", ("；".join(f"{_fnum(t):.2f}" for t in (pin.get("pinch_shifted") or [])) + " °C") if pin.get("pinch_shifted") else "—"],
-            ["夹点热侧 / 冷侧温度", ("；".join(f"{_fnum(t):.2f}" for t in (pin.get("pinch_hot") or [])) + " / " +
-                                     "；".join(f"{_fnum(t):.2f}" for t in (pin.get("pinch_cold") or [])) + " °C")
+            ["夹点热侧 / 冷侧温度", ("；".join(_fmt(_fnum(t), 2) for t in (pin.get("pinch_hot") or [])) + " / " +
+                                     "；".join(_fmt(_fnum(t), 2) for t in (pin.get("pinch_cold") or [])) + " °C")
              if pin.get("pinch_shifted") else "—"],
             ["当前公用工程（热 / 冷）", f"{_fmt(_fnum(met.get('hot_utility_kW')), 1)} kW / {_fmt(_fnum(met.get('cold_utility_kW')), 1)} kW"],
             ["公用工程理论节约上限（热 / 冷）", f"{_fmt(_fnum(met.get('hot_utility_saving_kW')), 1)} kW / {_fmt(_fnum(met.get('cold_utility_saving_kW')), 1)} kW"],
@@ -995,6 +999,26 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
     else:
         _para(doc, "（无 components.csv 数据）", size=9, color=FAINT)
 
+    # ---------- 目的㶲效率（收益㶲 / 代价㶲） ----------
+    _pe = (data.get("energy_analysis") or {}).get("purpose_efficiency") or []
+    if _pe:
+        sec("目的㶲效率（收益㶲 / 代价㶲，与文献参考区间对照）")
+        _rows_pe = []
+        for p_ in _pe:
+            _lo, _hi = p_.get("ref_low_pct"), p_.get("ref_high_pct")
+            _rng = "—" if _lo is None or _hi is None else f"{_lo:g}–{_hi:g}"
+            _in = "是" if p_.get("in_range") is True else ("否" if p_.get("in_range") is False else "—")
+            _rows_pe.append([
+                str(p_.get("component", "")), str(p_.get("type", "")),
+                _fmt(_fnum(p_.get("eta_pct")), 1),
+                _fmt(_fnum(p_.get("benefit_kW")), 1), _fmt(_fnum(p_.get("cost_kW")), 1),
+                str(p_.get("basis", ""))[:40], _rng, _in,
+            ])
+        _table(doc, ["部件", "类型", "目的㶲效率 [%]", "收益㶲 [kW]", "代价㶲 [kW]", "计算口径", "参考区间 [%]", "在区间内"],
+               _rows_pe, widths=[1.5, 2.1, 1.7, 1.5, 1.5, 5.0, 1.6, 1.2], font_size=7.8)
+        _para(doc, "注：KPI 的 ε = E_P/E_F 是「总㶲效率（保留率）」，含过路化学㶲；本表为收益㶲/代价㶲口径，可与文献参考区间对照。"
+                   "未指定公用工程的单股换热器按可逆换热建模（≈100%）；冷却水排热属耗散部件、不套用区间。", size=8.3, color=FAINT)
+
     # ---------- 物流㶲表 ----------
     if data["materials"]:
         sec("物流㶲表")
@@ -1022,15 +1046,29 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                widths=[5.0, 2.2, 4.6, 4.6], font_size=9)
 
     # ---------- 㶲经济 / 环境 ----------
+    _econ_rows = _read_csv(job / "execo_components.csv")
     env_rows = _read_csv(job / "env_components.csv")
-    if env_rows:
+    if _econ_rows or env_rows:
         sec("㶲经济 / 㶲环境结果（已填参数）")
-        keep = [c for c in env_rows[0].keys() if c in ("Component", "C_F [kgCO2e/h]", "C_P [kgCO2e/h]",
-                                                         "C_D [kgCO2e/h]", "Z [kgCO2e/h]", "C_D+Z [kgCO2e/h]", "f [%]", "r [%]")]
-        if len(keep) > 1:
-            rows6 = [[str(r.get(c, ""))[:40] for c in keep] for r in env_rows]
-            _table(doc, keep, rows6, widths=[2.4] + [13.5 / max(1, len(keep) - 1)] * (len(keep) - 1),
-                   font_size=8.5, align_right_from=1)
+        if _econ_rows:
+            _para(doc, "SPECO 㶲经济学（货币成本，单位见列名）", size=9.5, bold=True)
+            keep_e = [c for c in _econ_rows[0].keys()
+                      if c == "Component" or c.startswith(("C_F [", "C_P [", "C_D [", "Z [", "C_D+Z [",
+                                                           "f [%]", "r [%]", "c_F [", "c_P ["))]
+            if len(keep_e) > 1:
+                rows6e = [[str(r.get(c, ""))[:36] for c in keep_e] for r in _econ_rows]
+                _table(doc, keep_e, rows6e, widths=[2.4] + [13.5 / max(1, len(keep_e) - 1)] * (len(keep_e) - 1),
+                       font_size=8.2, align_right_from=1)
+            else:
+                _para(doc, "（execo_components.csv 列名未识别）", size=9, color=FAINT)
+        if env_rows:
+            _para(doc, "㶲环境学（CO₂e 分摊）", size=9.5, bold=True)
+            keep = [c for c in env_rows[0].keys() if c in ("Component", "C_F [kgCO2e/h]", "C_P [kgCO2e/h]",
+                                                             "C_D [kgCO2e/h]", "Z [kgCO2e/h]", "C_D+Z [kgCO2e/h]", "f [%]", "r [%]")]
+            if len(keep) > 1:
+                rows6 = [[str(r.get(c, ""))[:40] for c in keep] for r in env_rows]
+                _table(doc, keep, rows6, widths=[2.4] + [13.5 / max(1, len(keep) - 1)] * (len(keep) - 1),
+                       font_size=8.5, align_right_from=1)
     else:
         sec("㶲经济 / 㶲环境")
         _para(doc, "未填经济/环境参数（电价、物料价、部件投资 Z、CO₂e 因子——按「留空不编默认值」原则），本次未计算㶲经济学与㶲环境学；"
