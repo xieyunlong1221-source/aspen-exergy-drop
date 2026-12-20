@@ -614,12 +614,13 @@ def enrich_chemical_exergy(data: dict, tree, Tamb: float, pamb: float,
         if mm <= 0:
             continue
         n_tot = c.get("n")
+        # m [kg/s] ÷ mm [kg/mol] = mol/s（与 n 的 SI 单位 mol/s 一致，不要再 ×1000）
         try:
-            n_tot = float(n_tot) if n_tot is not None else m / mm * 1000.0
+            n_tot = float(n_tot) if n_tot is not None else m / mm
         except Exception:
-            n_tot = m / mm * 1000.0
+            n_tot = m / mm
         if n_tot <= 0:
-            n_tot = m / mm * 1000.0
+            n_tot = m / mm
         h, s, e_ph = c.get("h"), c.get("s"), c.get("e_PH")
         atoms = {k: info.get(k, {}).get("atoms") for k in x}
         elemW = _element_exergy_W(n_tot, x, atoms) if all(atoms.values()) else None
@@ -660,6 +661,20 @@ def enrich_chemical_exergy(data: dict, tree, Tamb: float, pamb: float,
     if n_fb:
         notes.append(f"化学㶲回退：{n_fb} 股物流因元素/焓熵/物理㶲数据不全，按单相活度系数法计算"
                      + ("（NRTL-1 参数取自 .bkp，T0 下 γ）" if params else "（γ=1）") + "。")
+    # 物性方法基准提示：主物性方法为蒸汽表 / REFPROP / 电解质类时，h、s 的基准可能不是「298.15 K、1 atm 单质 h=s=0」，
+    # 元素化学㶲式 e_tot=(h−T0·s)+ΣN_e·b_e 对水/离子组分可能偏差，提醒复核（不改结果，只提示）
+    try:
+        if bkp_path and _Path(bkp_path).is_file():
+            import re as _re
+            _txt = _Path(bkp_path).read_bytes().decode("latin-1")
+            _ops = sorted(set(_re.findall(r'OPSETNAME\s*=\s*"?([A-Za-z0-9_\-]+)', _txt)))
+            _bad = [m for m in _ops if _re.search(r"STEAM|REFPROP|IAPWS|ELEC|ENRTL", m, _re.I)]
+            if _bad:
+                notes.append("物性方法基准提示：模型主物性方法为 " + "、".join(_bad) +
+                             "（蒸汽表 / REFPROP / 电解质类）。这类方法的焓熵基准可能不是「298.15 K、1 atm 单质 h=s=0」，"
+                             "元素化学㶲式 e_tot=(h−T0·s)+ΣN_e·b_e 对水/离子组分的化学㶲可能失真，请用标准化学㶲表对照复核。")
+    except Exception:
+        pass
     return notes
 
 
@@ -964,7 +979,14 @@ def enrich_heat_terms(data: dict, app, T0: float) -> list[str]:
         t1 = u["tin"]
         if not t1:
             return None, None
-        return (1.0 - T0 / t1), f"{uname}（{u['type'] or '热介质'}，{t1-273.15:.1f} °C）"
+        ut = (u["type"] or "").upper()
+        t2 = u["tout"]
+        if t2 and abs(t2 - t1) > 1e-6 and "STEAM" not in ut:
+            # 变温显热介质（导热油、空冷、烟气、盐水等）按进出口对数平均温度折㶲；
+            # 蒸汽（凝结放热）仍用 TIN（饱和温度），避免把凝结水出口温度当成传热温度
+            tlm = (t2 - t1) / math.log(t2 / t1)
+            return (1.0 - T0 / tlm), f"{uname}（{ut or '热介质'}，{t1-273.15:.1f}→{t2-273.15:.1f} °C，对数平均 {tlm-273.15:.2f} °C）"
+        return (1.0 - T0 / t1), f"{uname}（{ut or '热介质'}，{t1-273.15:.1f} °C）"
 
     def duty_W(outp, fld):
         v, u = gv(outp + "\\" + fld)
@@ -1193,6 +1215,16 @@ def enrich_heat_terms(data: dict, app, T0: float) -> list[str]:
                     continue
                 pairs.append((rel, th, tc_, tch, tcc))
         pairs.sort(key=lambda x: x[0])
+        # 唯一候选才配对：同一加热器或冷却器若存在多个满足条件的候选，无法确定配对关系 → 不自动合并
+        cnt_h, cnt_c = {}, {}
+        for rel, th, tc_, tch, tcc in pairs:
+            cnt_h[th["connection"]] = cnt_h.get(th["connection"], 0) + 1
+            cnt_c[tc_["connection"]] = cnt_c.get(tc_["connection"], 0) + 1
+        amb = [p for p in pairs if cnt_h[p[1]["connection"]] > 1 or cnt_c[p[2]["connection"]] > 1]
+        if amb:
+            notes.append("热回收对识别：以下设备存在多个负荷/温位匹配的候选，配对不唯一，未自动合并（按独立换热器处理）：" +
+                         "、".join(sorted({p[1]["block"] + "↔" + p[2]["block"] for p in amb})))
+        pairs = [p for p in pairs if cnt_h[p[1]["connection"]] == 1 and cnt_c[p[2]["connection"]] == 1]
         used_h, used_c = set(), set()
         for rel, th, tc_, tch, tcc in pairs:
             if th["connection"] in used_h or tc_["connection"] in used_c:
