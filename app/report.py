@@ -281,31 +281,62 @@ if(_btnStages) _btnStages.addEventListener("click", async () => {
   st.textContent = "完成";
 });
 /* ---- ΔTmin 切换：重算并刷新整份报告 ---- */
+function rDtBusy(on){
+  document.querySelectorAll("#rDtQuick button").forEach(function(b){ b.disabled = !!on; });
+  const sel = document.getElementById("rSelDt"); if(sel) sel.disabled = !!on;
+}
+function rDtMark(dt){
+  document.querySelectorAll("#rDtQuick button").forEach(function(b){
+    b.setAttribute("aria-pressed", Math.abs(parseFloat(b.getAttribute("data-dt")) - dt) < 1e-9 ? "true" : "false");
+  });
+  const sel = document.getElementById("rSelDt");
+  if(sel && Array.prototype.some.call(sel.options, function(o){ return Math.abs(parseFloat(o.value) - dt) < 1e-9; })) sel.value = String(dt);
+}
 async function rChangeDt(dt){
+  if(rChangeDt._busy) return;
+  rChangeDt._busy = true;
   const st = document.getElementById("rStPinch");
+  const oldPressed = Array.prototype.map.call(document.querySelectorAll("#rDtQuick button"), function(b){ return b.getAttribute("aria-pressed"); });
+  rDtMark(dt); rDtBusy(true);
   if(st) st.textContent = "正在按 ΔTmin = " + dt + " K 重算…";
+  function fail(msg){
+    rChangeDt._busy = false; rDtBusy(false);
+    document.querySelectorAll("#rDtQuick button").forEach(function(b, i){ if(oldPressed[i] != null) b.setAttribute("aria-pressed", oldPressed[i]); });
+    if(st) st.textContent = msg;
+  }
   try{
     const s0 = await (await fetch("/api/status?job=" + encodeURIComponent(JOB))).json();
     const u0 = s0.updated || "";
     const r = await fetch("/api/pinch?job=" + encodeURIComponent(JOB) + "&dtmin=" + encodeURIComponent(dt));
     const d = await r.json();
-    if(d.error){ if(st) st.textContent = "重算失败：" + d.error; return; }
+    if(d.error){ fail("重算失败：" + d.error); return; }
     if(st) st.textContent = "已算完，正在更新报告页…";
+    try{ sessionStorage.setItem("exergy_keep_pinch", "1"); }catch(e){}
     const t0 = Date.now();
     const timer = setInterval(async () => {
       try{
         const s = await (await fetch("/api/status?job=" + encodeURIComponent(JOB))).json();
         if(s.state === "done" && s.updated && s.updated !== u0){ clearInterval(timer); location.reload(); }
-        else if(s.state === "error"){ clearInterval(timer); if(st) st.textContent = "重算失败：" + (s.error || "?"); }
-        if(Date.now() - t0 > 90000){ clearInterval(timer); if(st) st.textContent = "刷新超时，请手动刷新页面"; }
+        else if(s.state === "error"){ clearInterval(timer); fail("重算失败：" + (s.error || "?")); }
+        if(Date.now() - t0 > 90000){ clearInterval(timer); fail("刷新超时，请手动刷新页面"); }
       }catch(e){}
     }, 700);
-  }catch(e){ if(st) st.textContent = "重算失败：" + e; }
+  }catch(e){ fail("重算失败：" + e); }
 }
 (function(){
   const sel = document.getElementById("rSelDt");
   if(sel) sel.addEventListener("change", function(){ rChangeDt(parseFloat(sel.value)); });
   document.querySelectorAll("#rDtQuick button").forEach(function(b){ b.addEventListener("click", function(){ rChangeDt(parseFloat(b.getAttribute("data-dt"))); }); });
+  /* ΔTmin 切换后整页刷新：回到夹点章节，不丢位置 */
+  try{
+    if(sessionStorage.getItem("exergy_keep_pinch")){
+      sessionStorage.removeItem("exergy_keep_pinch");
+      setTimeout(function(){
+        const el = document.querySelector(".dtctl");
+        if(el && el.scrollIntoView) el.scrollIntoView({block: "center"});
+      }, 350);
+    }
+  }catch(e){}
 })();
 /* ---- 公用工程链估算（报告页内） ---- */
 function uN(v){ if(v===undefined||v===null||String(v).trim()==="") return null; const x=parseFloat(v); return isNaN(x)?null:x; }
@@ -692,14 +723,16 @@ async function aiSuggest(){
 })();
 
 /* ---------- 导出 Word（仅图表 / 含 AI 分析） ---------- */
+function expBusy(on){
+  ["btnXlsx", "btnDocxCharts", "btnDocxAi"].forEach(function(id){
+    const b = document.getElementById(id); if(b) b.disabled = !!on;
+  });
+}
 async function exportDocx(withAi){
   const st = document.getElementById("stDocx");
-  const b1 = document.getElementById("btnDocxCharts");
-  const b2 = document.getElementById("btnDocxAi");
   const url = ((document.getElementById("ai_url") || {}).value || "").trim();
   st.textContent = withAi ? "AI 正在写分析并生成 Word（约 20~90 秒）…" : "正在生成 Word（Sankey 截图 + 出图 + 排版）…";
-  if(b1) b1.disabled = true;
-  if(b2) b2.disabled = true;
+  expBusy(true);
   try{
     const r = await fetch("/api/export_docx", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(Object.assign({job: JOB, with_ai: !!withAi}, aiCfg()))});
@@ -714,14 +747,13 @@ async function exportDocx(withAi){
     a.click();
     document.body.removeChild(a);
   }catch(e){ st.textContent = "导出失败：" + e; }
-  finally{ if(b1) b1.disabled = false; if(b2) b2.disabled = false; }
+  finally{ expBusy(false); }
 }
 /* ---------- 导出原始表格（Excel：原始数据表.xlsx） ---------- */
 async function exportTables(){
   const st = document.getElementById("stDocx");
-  const b = document.getElementById("btnXlsx");
   st.textContent = "正在整理原始表格并生成 Excel…";
-  if(b) b.disabled = true;
+  expBusy(true);
   try{
     const r = await fetch("/api/export_tables", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({job: JOB})});
@@ -733,7 +765,7 @@ async function exportTables(){
     a.download = d.filename || "原始数据表.xlsx";
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
   }catch(e){ st.textContent = "导出失败：" + e; }
-  finally{ if(b) b.disabled = false; }
+  finally{ expBusy(false); }
 }
 (function(){
   const c0 = document.getElementById("btnXlsx");
