@@ -58,6 +58,8 @@ def _temp_to_c(v, u):
         return (v - 32.0) * 5.0 / 9.0
     if uu in ("k", "degk"):
         return v - 273.15
+    if uu in ("r", "degr", "rankine"):
+        return (v - 491.67) * 5.0 / 9.0
     return v
 
 
@@ -69,6 +71,8 @@ def _press_to_bar(v, u):
         v = float(v)
     except Exception:
         return None
+    if uu == "psig":
+        return (v + 14.6959) * 0.0689476
     f = {"bar": 1.0, "kpa": 0.01, "mpa": 10.0, "pa": 1e-5, "atm": 1.01325,
          "psia": 0.0689476, "psi": 0.0689476, "mmhg": 0.00133322}
     return v * f.get(uu, 1.0)
@@ -96,8 +100,9 @@ def _power_to_kw(v, u):
         v = float(v)
     except Exception:
         return None
-    f = {"kw": 1.0, "w": 1e-3, "j/s": 1e-3, "mw": 1e3, "btu/hr": 0.293071, "btu/h": 0.293071,
-         "cal/sec": 0.004184, "cal/s": 0.004184, "kcal/hr": 1.163, "kcal/h": 1.163, "gj/hr": 277777.78}
+    f = {"kw": 1.0, "w": 1e-3, "j/s": 1e-3, "mw": 1e3, "btu/hr": 0.293071e-3, "btu/h": 0.293071e-3,
+         "cal/sec": 0.004184, "cal/s": 0.004184, "kcal/hr": 1.163e-3, "kcal/h": 1.163e-3,
+         "gj/hr": 277.77778, "gj/h": 277.77778}
     return v * f.get(uu, 1.0)
 
 
@@ -395,7 +400,7 @@ def build_tables_xlsx(job: Path) -> dict:
     ws["A1"] = "公用工程/热负荷项的图（T–Q 温位–热负荷图、Q–E 热量–热㶲对比图、φ–T 能质系数–温度图）数据点"
     ws["A1"].font = TITLE_FONT
     ws["A2"] = (f"T0 = {T0k:.2f} K（{T0k - 273.15:.2f} °C）；T–Q 图：横轴热负荷（热入向右/热出向左）、纵轴温位 T；"
-                f"Q–E 图：每项画 Q 与 E 成对条形；φ–T 图：φ = 1 − T0/T，标注点按温位 ±0.5 °C 合并（仅 Q>0 且 T > T0+0.5 °C）")
+                f"Q–E 图：每项画 Q 与 E 成对条形；φ–T 图：φ = 1 − T0/T，标注点按温位 ±0.5 °C 合并（含低温项，E 为表内热㶲，低温为负）")
     ws["A2"].font = SUB_FONT
     terms0 = en0.get("terms") or []
     hdr = ["连接", "设备", "类型", "方向", "热负荷 Q [kW]", "温位 T [°C]", "热㶲 E [kW]", "φ = E/Q", "φ = 1 − T0/T",
@@ -420,24 +425,39 @@ def build_tables_xlsx(job: Path) -> dict:
         ws.cell(row=r, column=1,
                 value="（本次模型没有公用工程/热负荷项——例如全部为工艺间换热的热泵/制冷循环；工艺流股与热回收见「工艺流股（夹点）」与「图数据·夹点曲线」）").font = SUB_FONT
         r += 1
-    # φ–T 曲线采样点（与 quality.png 相同的 201 点）
-    ws.cell(row=r + 1, column=1, value=f"φ–T 曲线采样点（φ = 1 − T0/T，T0 = {T0k:.2f} K；T 从 {max(T0k - 273.15 + 5.0, 20.0):.2f} °C 到 320 °C，共 201 点）").font = BOLD_FONT
-    _tmin = max(T0k - 273.15 + 5.0, 20.0)
-    _tmax = 320.0
+    # φ–T 曲线采样点（与 quality.png 相同的 201 点；温区按热负荷项动态确定）
+    _t0c = T0k - 273.15
+    _tt = []
+    for _t in terms0:
+        try:
+            _q = float(_t.get("duty_kW") or 0.0)
+            _tc = _t.get("process_temperature_C")
+            if _tc is None:
+                _tc = _t.get("temperature_C")
+            _tc = float(_tc)
+            if _q > 0:
+                _tt.append(_tc)
+        except Exception:
+            continue
+    _tmin = max(min([_t0c + 5.0, 20.0] + ([min(_tt) - 10.0] if _tt else [])), -120.0)
+    _tmax = max([320.0] + ([max(_tt) + 20.0] if _tt else []))
+    ws.cell(row=r + 1, column=1, value=f"φ–T 曲线采样点（φ = 1 − T0/T，T0 = {T0k:.2f} K；T 从 {_tmin:.2f} °C 到 {_tmax:.2f} °C，共 201 点）").font = BOLD_FONT
     _curve = []
     for _i in range(201):
         _tc = _tmin + (_tmax - _tmin) * _i / 200.0
+        if _tc + 273.15 <= 1.0:
+            continue
         _curve.append([_i, _tc, _tc + 273.15, 1.0 - T0k / (_tc + 273.15)])
     r2 = write_table(ws, r + 2, ["序号", "温度 T [°C]", "温度 T [K]", "φ = 1 − T0/T [-]"], _curve,
                      numfmt={2: "0.000", 3: "0.000", 4: "0.000000"}, widths=[8, 14, 14, 16])
-    # φ–T 标注点（同温位合并，与 quality.png 一致）
+    # φ–T 标注点（同温位合并，与 quality.png 一致；含低温项，E 取表内热㶲）
     _bucket: dict = {}
-    _t0c = T0k - 273.15
     for _t in terms0:
         if not isinstance(_t, dict):
             continue
         try:
             _q = float(_t.get("duty_kW") or 0.0)
+            _e = float(_t.get("exergy_kW") or 0.0)
         except Exception:
             continue
         _tc = _t.get("process_temperature_C")
@@ -447,24 +467,28 @@ def build_tables_xlsx(job: Path) -> dict:
             _tc = float(_tc)
         except Exception:
             continue
-        if _q <= 0 or _tc <= _t0c + 0.5:
+        if abs(_q) <= 1e-12 or _tc + 273.15 <= 1.0:
             continue
         _key = round(_tc * 2.0) / 2.0
-        _b = _bucket.setdefault(_key, {"tc": _tc, "names": [], "q": 0.0, "dirs": set()})
+        _b = _bucket.setdefault(_key, {"tc": _tc, "names": [], "q": 0.0, "e": 0.0, "dirs": set()})
         _b["names"].append(str(_t.get("connection", "")))
         _b["q"] += _q
-        _b["dirs"].add("in" if _t.get("direction") == "in" else "out")
+        _b["e"] += _e
+        _dd0 = str(_t.get("direction") or "")
+        _b["dirs"].add(_dd0 if _dd0 in ("in", "out", "internal") else "out")
     _qrows = []
     for _key in sorted(_bucket):
         _b = _bucket[_key]
         _tc = _b["tc"]
         _phi = 1.0 - T0k / (_tc + 273.15)
-        _dd = "热入" if _b["dirs"] == {"in"} else ("热出" if _b["dirs"] == {"out"} else "混合")
-        _qrows.append([_tc, _phi, _b["q"], _b["q"] * _phi, _dd, "、".join(_b["names"])])
-    ws.cell(row=r2 + 1, column=1, value="φ–T 图上标注点（同温位 ±0.5 °C 合并；ΣQ·φ = 该温位热量对应的热㶲合计）").font = BOLD_FONT
-    write_table(ws, r2 + 2, ["温位 [°C]", "φ = 1 − T0/T [-]", "ΣQ [kW]", "ΣQ·φ [kW]", "方向", "合并的热负荷项"],
+        _dd = ("热入" if _b["dirs"] == {"in"} else
+               ("热出" if _b["dirs"] == {"out"} else
+                ("内部热回收" if _b["dirs"] == {"internal"} else "混合")))
+        _qrows.append([_tc, _phi, _b["q"], _b["e"], _dd, "、".join(_b["names"])])
+    ws.cell(row=r2 + 1, column=1, value="φ–T 图上标注点（同温位 ±0.5 °C 合并；ΣE = 该温位热负荷项的表内热㶲合计，低温项为负的冷量㶲）").font = BOLD_FONT
+    write_table(ws, r2 + 2, ["温位 [°C]", "φ = 1 − T0/T [-]", "ΣQ [kW]", "ΣE 热㶲 [kW]", "方向", "合并的热负荷项"],
                 _qrows, numfmt={1: "0.00", 2: "0.0000", 3: "#,##0.00", 4: "#,##0.00"},
-                widths=[10, 13, 14, 14, 8, 46])
+                widths=[10, 13, 14, 14, 14, 46])
 
     # ---- 图数据·夹点曲线（composite / gcc）----
     pin0 = ea0.get("pinch") or {}
