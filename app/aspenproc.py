@@ -67,8 +67,16 @@ def stop_aspen(pids=None) -> dict:
     for pid in targets:
         name = before.get(pid, "")
         try:
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=20)
-            killed.append({"pid": pid, "name": name})
+            cp = subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=20)
+            if getattr(cp, "returncode", 1) == 0:
+                killed.append({"pid": pid, "name": name})
+            else:
+                err = ""
+                try:
+                    err = (cp.stderr or cp.stdout or b"").decode("mbcs", errors="ignore").strip()[:160]
+                except Exception:
+                    pass
+                failed.append({"pid": pid, "name": name, "error": err or f"taskkill rc={getattr(cp, 'returncode', '?')}"})
         except Exception as e:
             failed.append({"pid": pid, "name": name, "error": str(e)})
     after = _snapshot()
