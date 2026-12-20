@@ -9,7 +9,9 @@ r"""论文级统一绘图样式与防重叠标注算法（中文宋体 + 英文/
 from __future__ import annotations
 
 import math
+import os
 import re
+from pathlib import Path
 
 # 学术期刊配色（深海蓝 / 砖红 / 翠绿 / 琥珀 / 紫罗兰 / 灰阶）
 PALETTE = {
@@ -43,21 +45,131 @@ DONUT_COLORS = [
 
 DEFAULT_DPI = 220
 
+_CJK_FONT_CANDIDATES = (
+    "SimSun",
+    "NSimSun",
+    "Songti SC",
+    "Noto Serif CJK SC",
+    "Source Han Serif SC",
+    "STSong",
+    "FangSong",
+    "Microsoft YaHei",
+    "SimHei",
+    "PingFang SC",
+    "Noto Sans CJK SC",
+    "Source Han Sans SC",
+)
+
+_WIN_FONT_FILES = (
+    "simsun.ttc",
+    "simsunb.ttf",
+    "STSONG.TTF",
+    "msyh.ttc",
+    "simhei.ttf",
+    "times.ttf",
+)
+
+_RESOLVED_CJK_FONTS: list[str] | None = None
+
+
+def _resolve_cjk_fonts() -> list[str]:
+    """检测本机真正可用且包含中文字形（优先同时含 U+3DB2「㶲」）的字体顺序。"""
+    global _RESOLVED_CJK_FONTS
+    if _RESOLVED_CJK_FONTS is not None:
+        return list(_RESOLVED_CJK_FONTS)
+    try:
+        from matplotlib import font_manager as fm
+        from matplotlib import ft2font as ft2
+    except Exception:
+        return []
+
+    # 若缓存过旧未收录 Windows 宋体/雅黑，按路径主动注册一次
+    existing = {getattr(f, "name", "") for f in getattr(fm.fontManager, "ttflist", [])}
+    if "SimSun" not in existing:
+        win_dirs = []
+        windir = os.environ.get("WINDIR") or r"C:\Windows"
+        win_dirs.append(Path(windir) / "Fonts")
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            win_dirs.append(Path(local_app) / "Microsoft" / "Windows" / "Fonts")
+        for d in win_dirs:
+            if not d.is_dir():
+                continue
+            for fn in _WIN_FONT_FILES:
+                fp = d / fn
+                if fp.is_file():
+                    try:
+                        fm.fontManager.addfont(str(fp))
+                    except Exception:
+                        pass
+
+    by_name: dict[str, list] = {}
+    for entry in getattr(fm.fontManager, "ttflist", []):
+        nm = getattr(entry, "name", "")
+        if nm:
+            by_name.setdefault(nm, []).append(entry)
+
+    tier_full: list[str] = []   # 同时支持常用汉字与 CJK 扩展 A「㶲」(U+3DB2)
+    tier_basic: list[str] = []  # 支持常用汉字
+    for name in _CJK_FONT_CANDIDATES:
+        entries = by_name.get(name)
+        if not entries:
+            continue
+        # 优先常规字重（400/normal）文件检查字形表
+        entries_sorted = sorted(
+            entries,
+            key=lambda e: 0 if str(getattr(e, "weight", "")).lower() in ("400", "normal", "regular") else 1,
+        )
+        has_zh = False
+        has_exergy = False
+        for e in entries_sorted:
+            fname = getattr(e, "fname", None)
+            if not fname:
+                continue
+            try:
+                cmap = ft2.FT2Font(fname).get_charmap()
+                if ord("温") in cmap and ord("度") in cmap:
+                    has_zh = True
+                    if ord("㶲") in cmap:
+                        has_exergy = True
+                        break
+            except Exception:
+                continue
+        if has_zh and has_exergy:
+            tier_full.append(name)
+        elif has_zh:
+            tier_basic.append(name)
+
+    _RESOLVED_CJK_FONTS = tier_full + tier_basic
+    return list(_RESOLVED_CJK_FONTS)
+
 
 def apply_style(rcParams=None):
-    """配置 matplotlib 全局论文级样式：中文宋体 + 英文/数字 Times New Roman + STIX 上下角标。"""
+    """配置 matplotlib 全局论文级样式：中文宋体 + STIX 数学上下角标（与 Times New Roman 风格一致）。
+
+    关键说明（规避 Matplotlib Issue #29173）：
+    Matplotlib 渲染含 $...$ 公式的混排文本时，MathTextParser 仅通过 findfont() 读取
+    font.serif 首位单一字体渲染非公式字符，不走多字体回退链。因此必须把已验证含中文
+    （及 U+3DB2「㶲」）的宋体（SimSun）放在 font.serif 首位，并将标题字重保持 normal
+    （Windows simsun.ttc 无物理粗体，设 bold 会触发回退至西文字体导致中文变方框）。
+    """
     if rcParams is None:
         from matplotlib import rcParams as _rc
         rcParams = _rc
+    cjk = _resolve_cjk_fonts()
+    serif_fallback = [
+        "SimSun", "NSimSun", "Songti SC", "Noto Serif CJK SC",
+        "Source Han Serif SC", "STSong", "FangSong",
+        "Microsoft YaHei", "SimHei", "Times New Roman", "DejaVu Serif",
+    ]
+    sans_fallback = [
+        "SimSun", "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "DejaVu Sans",
+    ]
     rcParams["font.family"] = "serif"
-    # Times New Roman 排首位处理 ASCII/数字/拉丁符号，缺字（中文）自动回退到宋体（SimSun 等）
-    rcParams["font.serif"] = [
-        "Times New Roman", "SimSun", "NSimSun", "Songti SC",
-        "Noto Serif CJK SC", "STSong", "FangSong", "DejaVu Serif",
-    ]
-    rcParams["font.sans-serif"] = [
-        "Times New Roman", "SimSun", "Microsoft YaHei", "SimHei", "DejaVu Sans",
-    ]
+    rcParams["font.serif"] = cjk + [f for f in serif_fallback if f not in cjk]
+    rcParams["font.sans-serif"] = cjk + [f for f in sans_fallback if f not in cjk]
+    rcParams["font.weight"] = "normal"
+    rcParams["axes.titleweight"] = "normal"
     rcParams["mathtext.fontset"] = "stix"
     rcParams["axes.unicode_minus"] = False
     rcParams["axes.edgecolor"] = PALETTE["spine"]

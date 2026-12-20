@@ -222,7 +222,7 @@ def _mpl_png_ed_chart(data: dict):
         ax.set_xlim(xmin - left_pad, xmax + right_pad)
         ax.set_ylim(n - 0.35, -0.65)
         ax.set_xlabel(r"部件㶲损 $E_{\mathrm{D}}$ [kW]", fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
-        ax.set_title(r"各部件㶲损 $E_{\mathrm{D}}$ 排序", fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=10)
+        ax.set_title(r"各部件㶲损 $E_{\mathrm{D}}$ 排序", fontsize=11.4, color=cs.PALETTE["ink"], pad=10)
         cs.style_axes(ax, grid_axis="x")
         fig.tight_layout()
         buf = io.BytesIO()
@@ -266,12 +266,12 @@ def _mpl_png_share(data: dict):
             wedgeprops=dict(width=0.40, edgecolor="white", linewidth=1.4),
         )
         ax.text(0, 0.02, f"$\\Sigma E_{{\\mathrm{{D}}}}$\n{total:,.1f} kW",
-                ha="center", va="center", fontsize=11.0, fontweight="bold",
+                ha="center", va="center", fontsize=11.0,
                 color=cs.PALETTE["ink"], linespacing=1.35)
         ax.legend(wedges, names, loc="center left", bbox_to_anchor=(1.02, 0.5),
                   frameon=False, fontsize=8.8, labelspacing=0.65)
         ax.set_title(r"各部件㶲损 $E_{\mathrm{D}}$ 占比（仅统计正㶲损）",
-                     fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=10)
+                     fontsize=11.4, color=cs.PALETTE["ink"], pad=10)
         fig.tight_layout()
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")

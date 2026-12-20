@@ -598,7 +598,7 @@ def _pinch_pngs(job: Path, pin: dict, sweep: list | None = None) -> list:
             ax.set_title(
                 f"复合曲线（$\\Delta T_{{\\min}} = {dt_str}$ K）："
                 f"$Q_{{\\mathrm{{H}},\\min}} = {qh:,.1f}$ kW，$Q_{{\\mathrm{{C}},\\min}} = {qc:,.1f}$ kW，$R = {rec:,.1f}$ kW",
-                fontsize=11.0, fontweight="bold", color=cs.PALETTE["ink"], pad=26,
+                fontsize=11.0, color=cs.PALETTE["ink"], pad=26,
             )
             ax.legend(fontsize=8.8, frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=2)
 
@@ -671,7 +671,7 @@ def _pinch_pngs(job: Path, pin: dict, sweep: list | None = None) -> list:
             ax.set_ylabel(r"移位温位 $T^*$ [$^\circ\mathrm{C}$]",
                           fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
             ax.set_title(f"总复合曲线 GCC（$\\Delta T_{{\\min}} = {dt_str}$ K）",
-                         fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=12)
+                         fontsize=11.4, color=cs.PALETTE["ink"], pad=12)
             fig.tight_layout()
 
             gcc_items = []
@@ -744,7 +744,7 @@ def _pinch_pngs(job: Path, pin: dict, sweep: list | None = None) -> list:
             ax.set_xlabel(r"最小传热温差 $\Delta T_{\min}$ [K]", fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
             ax.set_ylabel("热负荷 [kW]", fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
             ax.set_title(r"$\Delta T_{\min}$ 灵敏度分析：公用工程目标与最大热回收量",
-                         fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=26)
+                         fontsize=11.4, color=cs.PALETTE["ink"], pad=26)
             ax.legend(fontsize=8.8, frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=3)
             fig.tight_layout()
             fig.savefig(str(job / "dtmin_sweep.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")

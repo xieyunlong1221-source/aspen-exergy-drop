@@ -326,20 +326,23 @@ def make_charts(job: Job, ean) -> None:
             show_plot=False,
         )
         try:
+            cs.apply_style()
             cs.style_axes(_ax, grid_axis="x")
             _ax.set_title(
                 r"㶲瀑布图（$E_{\mathrm{F}} \rightarrow E_{\mathrm{D}} \rightarrow E_{\mathrm{P}}$）",
-                fontsize=12.0, fontweight="bold", color=cs.PALETTE["ink"], pad=12,
+                fontsize=12.0, fontweight="normal", color=cs.PALETTE["ink"], pad=12,
             )
             # 适当加宽横轴右缘留白，防止数值标注紧贴/溢出边框
             xl0, xl1 = _ax.get_xlim()
             xsp = max(abs(xl1 - xl0), 1.0)
             if xl1 > xl0:
                 _ax.set_xlim(xl0, xl1 + 0.12 * xsp)
-            for txt in getattr(_ax, "texts", []) or []:
+            for txt in list(getattr(_ax, "texts", []) or []) + [_ax.xaxis.label, _ax.yaxis.label]:
                 try:
+                    txt.set_fontweight("normal")
                     cur_fs = txt.get_fontsize() or 9.0
-                    txt.set_fontsize(min(cur_fs, 9.0))
+                    if txt not in (_ax.xaxis.label, _ax.yaxis.label):
+                        txt.set_fontsize(min(cur_fs, 9.0))
                 except Exception:
                     pass
         except Exception:
@@ -359,10 +362,25 @@ def make_charts(job: Job, ean) -> None:
                         output_path=str(sankey_out))
         try:
             if sankey_out.is_file():
-                html_txt = sankey_out.read_text(encoding="utf-8", errors="ignore")
-                css = "<style>body,svg text{font-family:'Times New Roman','SimSun','宋体',serif !important;}</style>"
-                if "</head>" in html_txt and css not in html_txt:
-                    sankey_out.write_text(html_txt.replace("</head>", css + "</head>", 1), encoding="utf-8")
+                import re as _re
+                raw_b = sankey_out.read_bytes()
+                try:
+                    html_txt = raw_b.decode("utf-8")
+                except UnicodeDecodeError:
+                    html_txt = raw_b.decode("gb18030", errors="replace")
+                meta_utf8 = '<meta charset="utf-8">'
+                css = "<style>body,svg text{font-family:'Times New Roman','SimSun','Microsoft YaHei','宋体',serif !important;}</style>"
+                if "charset" not in html_txt[:800].lower():
+                    m_hd = _re.search(r"<head\b[^>]*>", html_txt, _re.I)
+                    if m_hd:
+                        html_txt = html_txt[:m_hd.end()] + meta_utf8 + html_txt[m_hd.end():]
+                    else:
+                        html_txt = meta_utf8 + html_txt
+                if css not in html_txt:
+                    m_ehd = _re.search(r"</head>", html_txt, _re.I)
+                    if m_ehd:
+                        html_txt = html_txt[:m_ehd.start()] + css + html_txt[m_ehd.start():]
+                sankey_out.write_text(html_txt, encoding="utf-8")
         except Exception:
             pass
     except Exception as e:

@@ -177,7 +177,7 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
         xlabel = xlabel + "（对数坐标）"
     ax.set_xlabel(xlabel, fontsize=10.5, color=cs.PALETTE["label"], labelpad=6)
     ax.set_ylabel(ylabel, fontsize=10.5, color=cs.PALETTE["label"], labelpad=6)
-    ax.set_title(title, fontsize=12.0, color=cs.PALETTE["ink"], pad=12, fontweight="bold")
+    ax.set_title(title, fontsize=12.0, color=cs.PALETTE["ink"], pad=12)
     cs.style_axes(ax, grid_axis="both", minor_ticks=True)
     if legend:
         from matplotlib.lines import Line2D
@@ -368,7 +368,7 @@ def _tq_chart(job: Path, terms):
     ax.axvline(0, color=cs.PALETTE["spine"], lw=0.9, zorder=2)
     ax.set_xlabel(r"热负荷 $Q$ [kW]（右：热入 / 内部热回收；左：热出）", fontsize=10.0, color=cs.PALETTE["label"], labelpad=6)
     ax.set_ylabel(r"温位 $T$ [$^\circ\mathrm{C}$]", fontsize=10.0, color=cs.PALETTE["label"], labelpad=6)
-    ax.set_title(r"公用工程温位–热负荷图（$T$–$Q$）", fontsize=11.8, color=cs.PALETTE["ink"], pad=24, fontweight="bold")
+    ax.set_title(r"公用工程温位-热负荷图（$T$-$Q$）", fontsize=11.8, color=cs.PALETTE["ink"], pad=24)
     cs.style_axes(ax, grid_axis="x")
     handles = []
     if any(r["kind"] == "in" for r in rows):
@@ -436,7 +436,7 @@ def _utility_exergy_chart(job: Path, terms):
         ax.axvline(0, color=cs.PALETTE["spine"], lw=0.85)
     ax.set_xlabel(r"热量 $Q$ / 热㶲 $E$ [kW]", fontsize=10.0, color=cs.PALETTE["label"], labelpad=6)
     ax.set_title(r"公用工程/热负荷项：热量 $Q$ 与热㶲 $E$ 对比（$\varphi = E/Q = 1 - T_0/T$）",
-                 fontsize=11.5, color=cs.PALETTE["ink"], pad=26, fontweight="bold")
+                 fontsize=11.5, color=cs.PALETTE["ink"], pad=26)
     cs.style_axes(ax, grid_axis="x")
     handles = [
         Patch(facecolor=cs.PALETTE["red_light"], label=r"热入 $Q$"),
@@ -544,8 +544,8 @@ def _quality_chart(job: Path, T0: float, terms):
         ax.axhline(0.0, color=cs.PALETTE["spine"], ls="-", lw=0.85, alpha=0.75)
     ax.set_ylim(_ylo - 0.12 * _yspan, min(1.08, _yhi + 0.14 * _yspan))
     ax.set_xlabel(r"温度 $T$ [$^\circ\mathrm{C}$]", fontsize=10.2, color=cs.PALETTE["label"], labelpad=6)
-    ax.set_ylabel(r"能质系数 $\varphi$ [–]", fontsize=10.2, color=cs.PALETTE["label"], labelpad=6)
-    ax.set_title(r"能质系数（能量品质）–温度图（$\varphi$–$T$）", fontsize=11.8, color=cs.PALETTE["ink"], pad=26, fontweight="bold")
+    ax.set_ylabel(r"能质系数 $\varphi$ [-]", fontsize=10.2, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_title(r"能质系数（能量品质）-温度图（$\varphi$-$T$）", fontsize=11.8, color=cs.PALETTE["ink"], pad=26)
     cs.style_axes(ax, grid_axis="both")
     from matplotlib.lines import Line2D
     handles, _ = ax.get_legend_handles_labels()
@@ -593,11 +593,11 @@ def generate(job_dir, ean, Tamb=None) -> list:
     pts, links, by_name = _collect(ean)
     if pts:
         specs = [
-            ("th.png", "h", "T", r"比焓 $h$ [kJ/kg]", r"温度 $T$ [$^\circ\mathrm{C}$]", r"温焓图（$T$–$h$）", False, False),
-            ("ts.png", "s", "T", r"比熵 $s$ [$\mathrm{kJ/(kg\cdot K)}$]", r"温度 $T$ [$^\circ\mathrm{C}$]", r"温熵图（$T$–$s$）", False, False),
-            ("ph.png", "h", "P", r"比焓 $h$ [kJ/kg]", r"压力 $p$ [bar]", r"压焓图（$p$–$h$）", False, True),
-            ("hs.png", "s", "h", r"比熵 $s$ [$\mathrm{kJ/(kg\cdot K)}$]", r"比焓 $h$ [kJ/kg]", r"焓熵图（$h$–$s$，Mollier）", False, False),
-            ("tp.png", "T", "P", r"温度 $T$ [$^\circ\mathrm{C}$]", r"压力 $p$ [bar]", r"温压图（$T$–$p$）", False, True),
+            ("th.png", "h", "T", r"比焓 $h$ [kJ/kg]", r"温度 $T$ [$^\circ\mathrm{C}$]", r"温焓图（$T$-$h$）", False, False),
+            ("ts.png", "s", "T", r"比熵 $s$ [$\mathrm{kJ/(kg\cdot K)}$]", r"温度 $T$ [$^\circ\mathrm{C}$]", r"温熵图（$T$-$s$）", False, False),
+            ("ph.png", "h", "P", r"比焓 $h$ [kJ/kg]", r"压力 $p$ [bar]", r"压焓图（$p$-$h$）", False, True),
+            ("hs.png", "s", "h", r"比熵 $s$ [$\mathrm{kJ/(kg\cdot K)}$]", r"比焓 $h$ [kJ/kg]", r"焓熵图（$h$-$s$，Mollier）", False, False),
+            ("tp.png", "T", "P", r"温度 $T$ [$^\circ\mathrm{C}$]", r"压力 $p$ [bar]", r"温压图（$T$-$p$）", False, True),
         ]
         for fname, xk, yk, xl, yl, title, xlog, ylog in specs:
             try:
@@ -611,7 +611,7 @@ def generate(job_dir, ean, Tamb=None) -> list:
         if sum(1 for p in pts if p.get("v")) >= 2:
             try:
                 r = _chart(job, pts, links, by_name, "pv.png", "v", "P",
-                           r"比容 $v$ [$\mathrm{m^3/kg}$]", r"压力 $p$ [bar]", r"压容图（$p$–$v$）· 物流状态点与过程线",
+                           r"比容 $v$ [$\mathrm{m^3/kg}$]", r"压力 $p$ [bar]", r"压容图（$p$-$v$）· 物流状态点与过程线",
                            xlog=True, ylog=True)
                 if r:
                     made.append(r)
