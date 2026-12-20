@@ -34,8 +34,9 @@ _CSS = r"""
 .pagehead h1{font-size:clamp(28px,4vw,38px);line-height:1.16;letter-spacing:-.03em;margin:8px 0 8px;font-weight:700}
 .pagehead .sub{font-size:14px;color:var(--muted)}
 .pagehead .sub b{color:var(--ink);font-weight:600}
-.st{font-size:12.5px;color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st{font-size:12.5px;color:var(--muted);max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .st a{color:var(--accent)}
+input.num{width:110px;min-height:32px;padding:4px 8px;text-align:right}
 .kpis{margin-top:16px}
 .callout{margin-top:12px}
 .bgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}
@@ -58,7 +59,7 @@ iframe.sankey{width:100%;height:680px;border:1px solid var(--line);border-radius
 .dtctl select{min-height:36px;padding:5px 34px 5px 12px;font-size:13px;border-radius:999px}
 .dtctl .stPinch{font-size:12.5px;color:var(--muted)}
 .badge.ok{background:var(--ok-solid)} .badge.action{background:var(--warn-solid)} .badge.warn{background:var(--bad-solid)} .badge.info{background:var(--info-solid)}
-@media (max-width:700px){.bgrid{grid-template-columns:1fr}.st{display:none}}
+@media (max-width:700px){.bgrid{grid-template-columns:1fr}.st{display:inline-block;max-width:46vw;font-size:12px}}
 """
 
 
@@ -114,36 +115,47 @@ async function postAdvance(kind, data){
 }
 const _btnEx = document.getElementById("btnExergy");
 if(_btnEx) _btnEx.addEventListener("click", async () => {
+  if(_btnEx.disabled) return;
   const un = {}, en = {};
   document.querySelectorAll("[data-un]").forEach(el => { const x = rN(el.value); if(x !== null) un[el.getAttribute("data-un")] = x; });
   document.querySelectorAll("[data-en]").forEach(el => { const x = rN(el.value); if(x !== null) en[el.getAttribute("data-en")] = x; });
   const st = document.getElementById("stExergy"); st.textContent = "计算中…";
-  const d = await postAdvance("exergy", {un: un, en: en});
-  renderExergyResult(d.result || {});
-  st.textContent = "完成";
+  _btnEx.disabled = true;
+  try{
+    const d = await postAdvance("exergy", {un: un, en: en});
+    renderExergyResult(d.result || {});
+    st.textContent = "完成";
+  }catch(e){ st.textContent = "失败：" + e; }
+  finally{ _btnEx.disabled = false; }
 });
 const _btnAuto = document.getElementById("btnAuto");
 if(_btnAuto) _btnAuto.addEventListener("click", async () => {
+  if(_btnAuto.disabled) return;
   const st = document.getElementById("stAuto"); st.textContent = "提交中…";
-  const r = await fetch("/api/advance_auto", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({job: JOB})});
-  if(!r.ok){ st.textContent = "提交失败：" + (await r.text()); return; }
+  _btnAuto.disabled = true;
+  const reenable = () => { _btnAuto.disabled = false; };
+  let r;
+  try{ r = await fetch("/api/advance_auto", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({job: JOB})}); }
+  catch(e){ st.textContent = "提交失败：" + e; reenable(); return; }
+  if(!r.ok){ st.textContent = "提交失败：" + (await r.text()); reenable(); return; }
   st.textContent = "求解中（约 1 分钟）…";
   const t0 = Date.now();
   const timer = setInterval(async () => {
     try{
       const s = await (await fetch("/api/autostatus?job=" + encodeURIComponent(JOB))).json();
       if(s.state === "running"){ st.textContent = (s.stage || "求解中") + (s.progress ? " · " + s.progress + "%" : ""); }
-      else if(s.state === "done"){ clearInterval(timer); st.textContent = "完成"; await loadAutoResult(); }
-      else if(s.state === "error"){ clearInterval(timer); st.textContent = "失败：" + (s.error || "?"); }
-      if(Date.now() - t0 > 900000){ clearInterval(timer); st.textContent = "超时（见任务目录 advrun_stdout.log）"; }
+      else if(s.state === "done"){ clearInterval(timer); st.textContent = "完成"; reenable(); await loadAutoResult(); }
+      else if(s.state === "error"){ clearInterval(timer); st.textContent = "失败：" + (s.error || "?"); reenable(); }
+      if(Date.now() - t0 > 900000){ clearInterval(timer); st.textContent = "超时（见任务目录 advrun_stdout.log）"; reenable(); }
     }catch(e){}
   }, 1500);
 });
 const _btnAiEx = document.getElementById("btnAiExergy");
 if(_btnAiEx) _btnAiEx.addEventListener("click", async () => {
+  if(_btnAiEx.disabled) return;
   const st = document.getElementById("stAiExergy");
-  const url = ((document.getElementById("ai_url") || {}).value || "").trim();
   st.textContent = "AI 思考中（最长约 2 分钟）…";
+  _btnAiEx.disabled = true;
   try{
     const r = await fetch("/api/ai_advice", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(Object.assign({job: JOB, kind: "exergy"}, aiCfg()))});
@@ -160,6 +172,7 @@ if(_btnAiEx) _btnAiEx.addEventListener("click", async () => {
     h += '</ul>';
     const box = document.getElementById("advAiBox_exergy"); if(box) box.innerHTML = h;
   }catch(e){ st.textContent = "失败：" + e; }
+  finally{ _btnAiEx.disabled = false; }
 });
 /* 塔逐级剖面 */
 function dutyKW(v, u){
@@ -245,34 +258,39 @@ function renderRad(res){
   if(!(res.blocks || []).length && !(res.notes || []).length) h += '<p class="hint">没有返回逐级数据。</p>';
   document.getElementById("outRad").innerHTML = h;
 }
+async function loadSavedRad(){
+  try{
+    const r = await fetch("/report/" + encodeURIComponent(JOB) + "/rad_job/radfrac.json");
+    if(!r.ok) return;
+    renderRad(await r.json());
+  }catch(e){}
+}
 const _btnRadJob = document.getElementById("btnRadJob");
 if(_btnRadJob) _btnRadJob.addEventListener("click", async () => {
+  if(_btnRadJob.disabled) return;
   const st = document.getElementById("stRad"); st.textContent = "提交中…";
-  const r = await fetch("/api/radfrac_job", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({job: JOB})});
-  const d0 = await r.json();
-  if(!r.ok || d0.error){ st.textContent = "失败：" + (d0.error || r.status); return; }
+  _btnRadJob.disabled = true;
+  const reenable = () => { _btnRadJob.disabled = false; };
+  let r, d0;
+  try{
+    r = await fetch("/api/radfrac_job", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({job: JOB})});
+    d0 = await r.json();
+  }catch(e){ st.textContent = "提交失败：" + e; reenable(); return; }
+  if(!r.ok || d0.error){ st.textContent = "失败：" + (d0.error || r.status); reenable(); return; }
   st.textContent = "Aspen 运行中（约 20–60 秒）…";
   const t0 = Date.now();
   const timer = setInterval(async () => {
     try{
       const s = await (await fetch("/api/radstatus?job=" + encodeURIComponent(JOB))).json();
       if(s.state === "running"){ st.textContent = (s.stage || "运行中") + "…"; }
-      else if(s.state === "done"){ clearInterval(timer); st.textContent = "完成"; const res = await (await fetch("/report/" + encodeURIComponent(JOB) + "/rad_job/radfrac.json")).json(); renderRad(res); }
-      else if(s.state === "error"){ clearInterval(timer); st.textContent = "失败：" + (s.error || "?"); }
-      if(Date.now() - t0 > 600000){ clearInterval(timer); st.textContent = "超时"; }
+      else if(s.state === "done"){ clearInterval(timer); st.textContent = "完成"; reenable(); const res = await (await fetch("/report/" + encodeURIComponent(JOB) + "/rad_job/radfrac.json")).json(); renderRad(res); }
+      else if(s.state === "error"){ clearInterval(timer); st.textContent = "失败：" + (s.error || "?"); reenable(); }
+      if(Date.now() - t0 > 600000){ clearInterval(timer); st.textContent = "超时"; reenable(); }
     }catch(e){}
   }, 1200);
 });
 const _btnStages = document.getElementById("btnStages");
-if(_btnStages) _btnStages.addEventListener("click", async () => {
-  const lines = document.getElementById("stageCsv").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const rows = [];
-  for(const ln of lines){ const p = ln.split(/[,，\t]+/).map(s => s.trim()); if(p.length < 3 || isNaN(parseFloat(p[0]))) continue; rows.push({stage: p[0], E_in_kW: p[1], E_out_kW: p[2]}); }
-  const st = document.getElementById("stStages");
-  if(!rows.length){ st.textContent = "文本区为空或格式不符：请粘贴至少一行 级号,E_in,E_out"; return; }
-  st.textContent = "计算中…";
-  const d = await postAdvance("stages", {rows: rows});
-  const res = d.result || {};
+function renderStagesResult(res){
   let h = "";
   if(res.ok === false){ h = '<div class="err">' + (res.errors || []).map(aiEsc).join("<br>") + '</div>'; }
   else{
@@ -283,8 +301,32 @@ if(_btnStages) _btnStages.addEventListener("click", async () => {
     h += '<div class="kpis"><div class="kpi"><div class="l">级数</div><div class="v">' + sf.stages + '</div></div><div class="kpi"><div class="l">总逐级㶲损 [kW]</div><div class="v">' + rFmt(sf.E_D_total_kW,1) + '</div></div><div class="kpi"><div class="l">最大㶲损级</div><div class="v">' + sf.worst_stage + '</div></div><div class="kpi"><div class="l">最大级㶲损 [kW]</div><div class="v">' + rFmt(sf.worst_E_D_kW,1) + '</div></div></div>';
     h += '<ul class="notes">' + (res.notes || []).map(x => '<li>' + aiEsc(x) + '</li>').join("") + '</ul>';
   }
-  document.getElementById("outStages").innerHTML = h;
-  st.textContent = "完成";
+  const box = document.getElementById("outStages"); if(box) box.innerHTML = h;
+}
+async function loadSavedStages(){
+  try{
+    const r = await fetch("/report/" + encodeURIComponent(JOB) + "/advance_stages.json");
+    if(!r.ok) return;
+    const res = await r.json();
+    if(res && res.ok === false && !(res.errors || []).length) return;
+    renderStagesResult(res);
+  }catch(e){}
+}
+if(_btnStages) _btnStages.addEventListener("click", async () => {
+  if(_btnStages.disabled) return;
+  const lines = document.getElementById("stageCsv").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const rows = [];
+  for(const ln of lines){ const p = ln.split(/[,，\t]+/).map(s => s.trim()); if(p.length < 3 || isNaN(parseFloat(p[0]))) continue; rows.push({stage: p[0], E_in_kW: p[1], E_out_kW: p[2]}); }
+  const st = document.getElementById("stStages");
+  if(!rows.length){ st.textContent = "文本区为空或格式不符：请粘贴至少一行 级号,E_in,E_out"; return; }
+  st.textContent = "计算中…";
+  _btnStages.disabled = true;
+  try{
+    const d = await postAdvance("stages", {rows: rows});
+    renderStagesResult(d.result || {});
+    st.textContent = "完成";
+  }catch(e){ st.textContent = "失败：" + e; }
+  finally{ _btnStages.disabled = false; }
 });
 /* ---- ΔTmin 切换：重算并刷新整份报告 ---- */
 function rDtBusy(on){
@@ -361,23 +403,34 @@ function renderUtilityResult(res){
   h += '</tbody></table></div><ul class="notes">' + (res.notes||[]).map(t => '<li>' + aiEsc(t) + '</li>').join("") + '</ul>';
   box.innerHTML = h;
 }
+async function loadSavedUtility(){
+  try{
+    const r = await fetch("/report/" + encodeURIComponent(JOB) + "/advance_utility.json");
+    if(!r.ok) return;
+    renderUtilityResult(await r.json());
+  }catch(e){}
+}
 const _btnUtility = document.getElementById("btnUtility");
 if(_btnUtility) _btnUtility.addEventListener("click", async () => {
+  if(_btnUtility.disabled) return;
   const st = document.getElementById("stUtility"); if(st) st.textContent = "计算中…";
   const data = {Q_proc_kW: uN(uVal("u_q")), T_proc_C: uN(uVal("u_tp")), T0_C: uN(uVal("u_t0")), eta_boiler_pct: uN(uVal("u_eta")),
                 phi_fuel: uN(uVal("u_phi")), pipe_loss_pct: uN(uVal("u_pipe")), Q_ret_kW: uN(uVal("u_ret")),
                 T_ret_C: uN(uVal("u_tret")), elec_kW: uN(uVal("u_elec"))};
+  _btnUtility.disabled = true;
   try{
     const r = await fetch("/api/advance", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({job: JOB, kind:"utility", data: data})});
     const d = await r.json();
     renderUtilityResult(d.result || {});
     if(st) st.textContent = "完成";
   }catch(e){ if(st) st.textContent = "失败：" + e; }
+  finally{ _btnUtility.disabled = false; }
 });
 const _btnAiUtility = document.getElementById("btnAiUtility");
 if(_btnAiUtility) _btnAiUtility.addEventListener("click", async () => {
+  if(_btnAiUtility.disabled) return;
   const st = document.getElementById("stAiUtility"); if(st) st.textContent = "AI 思考中（最长约 2 分钟）…";
-  const url = ((document.getElementById("ai_url") || {}).value || "").trim();
+  _btnAiUtility.disabled = true;
   try{
     const r = await fetch("/api/ai_advice", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(Object.assign({job: JOB, kind:"utility"}, aiCfg()))});
@@ -396,8 +449,9 @@ if(_btnAiUtility) _btnAiUtility.addEventListener("click", async () => {
     h += '</ul>';
     const box = document.getElementById("advAiBox_utility"); if(box) box.innerHTML = h;
   }catch(e){ if(st) st.textContent = "失败：" + e; }
+  finally{ _btnAiUtility.disabled = false; }
 });
-try { loadSavedExergy(); loadAutoResult(); } catch (e) {}
+try { loadSavedExergy(); loadAutoResult(); loadSavedRad(); loadSavedUtility(); loadSavedStages(); } catch (e) {}
 """
 
 
@@ -408,7 +462,7 @@ _BODY = Template(r"""
     <a class="brand" href="/?job=$job"><span class="logo">㶲</span>分析报告</a>
     <span class="jobchip" title="$filename · $job">$filename · $job</span>
     <span class="spacer"></span>
-    <span id="stDocx" class="st"></span>
+    <span id="stDocx" class="st" title=""></span>
     <div class="ui-actions">
       <button type="button" class="btn btn-secondary btn-sm" id="btnXlsx">导出 Excel</button>
       <button type="button" class="btn btn-plain btn-sm" id="btnDocxCharts">导出 Word（仅图表）</button>
@@ -440,7 +494,7 @@ _BODY = Template(r"""
   <div class="kpi accent">
     <span class="lbl">㶲效率 ε</span>
     <span class="val">$eps</span>
-    <span class="sub">总㶲效率 ε = E_P / E_F（含过路化学㶲；目的㶲效率见 ③ 诊断）</span>
+    <span class="sub">总㶲效率 ε = E_P / E_F（含过路化学㶲；目的㶲效率见 ③ 部件㶲平衡下方的表）</span>
   </div>
   <div class="kpi">
     <span class="lbl">输入㶲 E_F</span>
@@ -492,6 +546,8 @@ $pinch_block
   <div class="tablewrap">$table_components</div>
   <div class="dl"><a href="components.csv" download>下载部件表 CSV</a></div>
 </section>
+
+$purpose_block
 
 $advanced_exergy_block
 
@@ -622,24 +678,27 @@ function collectEcon(){
   return {power_price: numOrNull(pp.value), feed_price: g("cs_feed"),
           co2_power: g("cs_co2_power"), co2_feed: g("cs_co2_feed"), z: z};
 }
+function bState(t){
+  ["bstate", "bstate2"].forEach(function(id){ const el = document.getElementById(id); if(el) el.textContent = t; });
+}
 async function submitBoundary(){
-  const st = document.getElementById("bstate");
-  const btn = document.getElementById("bsubmit");
-  st.textContent = "正在重新计算…"; btn.disabled = true;
+  const btns = ["bsubmit", "bsubmit2", "brestore"].map(function(id){ return document.getElementById(id); }).filter(Boolean);
+  const unlock = function(){ btns.forEach(function(b){ b.disabled = false; }); };
+  bState("正在重新计算…"); btns.forEach(function(b){ b.disabled = true; });
   try {
     const r = await fetch("/api/reanalyze", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({job: JOB, boundary: collectBoundary(), econ: collectEcon()})});
-    if(!r.ok){ st.textContent = "提交失败（HTTP " + r.status + "）"; btn.disabled = false; return; }
+    if(!r.ok){ bState("提交失败（HTTP " + r.status + "）"); unlock(); return; }
     const started = Date.now();
     const timer = setInterval(async () => {
       try {
         const s = await (await fetch("/api/status?job=" + JOB)).json();
         if(s.state === "done" && s.stage === "完成"){ clearInterval(timer); location.reload(); return; }
-        if(s.state === "error"){ clearInterval(timer); st.textContent = "重算失败：" + (s.error || s.stage || ""); btn.disabled = false; return; }
-        if(Date.now() - started > 180000){ clearInterval(timer); st.textContent = "超时，请刷新页面查看"; btn.disabled = false; }
+        if(s.state === "error"){ clearInterval(timer); bState("重算失败：" + (s.error || s.stage || "")); unlock(); return; }
+        if(Date.now() - started > 180000){ clearInterval(timer); bState("超时，请刷新页面查看"); unlock(); return; }
       } catch(e) {}
     }, 700);
-  } catch(e) { st.textContent = "提交失败：" + e; btn.disabled = false; }
+  } catch(e) { bState("提交失败：" + e); unlock(); }
 }
 function aiEsc(s){ return String(s).replace(/[<>&"]/g, c => ({"<":"&lt;",">":"&gt;","&":"&amp;","\"":"&quot;"}[c])); }
 function aiCfg(){
@@ -662,7 +721,7 @@ async function aiLoadModels(){
   const st = document.getElementById("stAiModels");
   const url = ((document.getElementById("ai_url") || {}).value || "").trim();
   const key = ((document.getElementById("ai_key") || {}).value || "").trim();
-  if(!url || !key){ st.textContent = "先填 API URL 和 API Key"; return; }
+  if(!url){ st.textContent = "先填 API URL（API Key 留空 = 用本机已保存的 Key）"; return; }
   st.textContent = "拉取模型列表…";
   try{
     const r = await fetch("/api/ai_models", {method:"POST", headers:{"Content-Type":"application/json"},
@@ -683,14 +742,14 @@ async function aiLoadModels(){
 async function aiSuggest(){
   const st = document.getElementById("stAi");
   const btn = document.getElementById("btnAi");
-  const url = ((document.getElementById("ai_url") || {}).value || "").trim();
+  if(btn && btn.disabled) return;
   st.textContent = "正在请求模型（最长约 2 分钟）…";
   if(btn) btn.disabled = true;
   try{
     const r = await fetch("/api/ai_suggest", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(Object.assign({job: JOB}, aiCfg()))});
     const d = await r.json();
-    if(!d.ok){ st.textContent = "失败：" + (d.error || "?"); if(btn) btn.disabled = false; return; }
+    if(!d.ok){ st.textContent = "失败：" + (d.error || "?"); return; }
     const rec = d.recommendations || {};
     const set = (id, v) => { const el = document.getElementById(id); if(el && v !== null && v !== undefined && !isNaN(v)) el.value = v; };
     set("cs_power", rec.power_price); set("cs_feed", rec.feed_price);
@@ -706,7 +765,8 @@ async function aiSuggest(){
     const oa = document.getElementById("outAi"); if(oa) oa.innerHTML = h;
     st.textContent = "已填入，开始重算…";
     await submitBoundary();
-  }catch(e){ st.textContent = "失败：" + e; if(btn) btn.disabled = false; }
+  }catch(e){ st.textContent = "失败：" + e; }
+  finally{ if(btn) btn.disabled = false; }
 }
 (function(){
   const b = document.getElementById("btnAi");
@@ -721,11 +781,36 @@ async function aiSuggest(){
     if(st) st.textContent = "保存中…";
     try{
       const r = await fetch("/api/ai_defaults_save", {method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify(aiCfg())});
+        body: JSON.stringify(Object.assign({}, aiCfg(), {models: AI_MODELS || []}))});
       const d = await r.json();
       if(st) st.textContent = d.ok ? "✓ 已保存为默认配置（新生成的报告与 AI 调用即用新值）" : ("失败：" + (d.error || "?"));
     }catch(e){ if(st) st.textContent = "失败：" + e; }
   });
+  // 页面加载时同步本机默认配置（旧报告页也能拿到最新的 URL / Key 是否已存 / 模型列表）
+  (async function aiSyncDefaults(){
+    try{
+      const d = await (await fetch("/api/ai_defaults")).json();
+      const u = document.getElementById("ai_url");
+      if(u && !u.value && d.url) u.value = d.url;
+      const k = document.getElementById("ai_key");
+      if(k) k.placeholder = d.has_key ? "已保存于本机（不回显）；留空 = 用本机默认，填写则覆盖" : "未保存；填 Key 后点「保存为默认配置」";
+      if(d.models && d.models.length){
+        AI_MODELS = d.models;
+        const sel = document.getElementById("ai_model");
+        if(sel){
+          const prev = sel.value;
+          sel.innerHTML = d.models.map(m => '<option value="' + aiEsc(m.id) + '">' + aiEsc((m.name || m.id) + "（" + m.id + "）") + '</option>').join("");
+          if(prev && d.models.some(m => m.id === prev)) sel.value = prev;
+          else if(d.model && d.models.some(m => m.id === d.model)) sel.value = d.model;
+        }
+      }
+      if(d.reasoning_effort){
+        const ef = document.getElementById("ai_effort");
+        if(ef && Array.prototype.some.call(ef.options, function(o){ return o.value === d.reasoning_effort; })) ef.value = d.reasoning_effort;
+      }
+      aiFillEfforts();
+    }catch(e){}
+  })();
 })();
 
 /* ---------- 导出 Word（仅图表 / 含 AI 分析） ---------- */
@@ -734,43 +819,54 @@ function expBusy(on){
     const b = document.getElementById(id); if(b) b.disabled = !!on;
   });
 }
-async function exportDocx(withAi){
+function stDocxSet(text, html){
   const st = document.getElementById("stDocx");
+  if(!st) return;
+  if(html !== undefined && html !== null) st.innerHTML = html; else st.textContent = text;
+  st.title = st.textContent || "";
+}
+function expToast(msg){
+  try{ if(window.UI && UI.toast) UI.toast(msg, 3200); }catch(e){}
+}
+async function exportDocx(withAi){
   const url = ((document.getElementById("ai_url") || {}).value || "").trim();
-  st.textContent = withAi ? "AI 正在写分析并生成 Word（约 20~90 秒）…" : "正在生成 Word（Sankey 截图 + 出图 + 排版）…";
+  stDocxSet(withAi ? "AI 正在写分析并生成 Word（约 20~90 秒）…" : "正在生成 Word（Sankey 截图 + 出图 + 排版）…");
+  expToast(withAi ? "开始导出 Word（含 AI 分析）…" : "开始导出 Word（仅图表）…");
   expBusy(true);
   try{
     const r = await fetch("/api/export_docx", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(Object.assign({job: JOB, with_ai: !!withAi}, aiCfg()))});
     const d = await r.json();
-    if(!d.ok){ st.textContent = "导出失败：" + (d.error || "?"); return; }
-    st.innerHTML = '✓ 已生成 <a href="' + d.file + '" target="_blank" rel="noopener">' + aiEsc(d.filename || "report.docx") + '</a>' +
-      (withAi ? '（AI 模型 ' + aiEsc(d.ai_model || "—") + (d.ai_effort ? '，思考强度 ' + aiEsc(d.ai_effort) : '') + '）' : '（仅图表）');
+    if(!d.ok){ const m = "导出失败：" + (d.error || "?"); stDocxSet(m); expToast(m); return; }
+    stDocxSet("", '✓ 已生成 <a href="' + aiEsc(d.file || "#") + '" target="_blank" rel="noopener">' + aiEsc(d.filename || "report.docx") + '</a>' +
+      (withAi ? '（AI 模型 ' + aiEsc(d.ai_model || "—") + (d.ai_effort ? '，思考强度 ' + aiEsc(d.ai_effort) : '') + '）' : '（仅图表）'));
+    expToast("Word 已生成：" + (d.filename || "report.docx"));
     const a = document.createElement("a");
     a.href = d.file + "?t=" + Date.now();
     a.download = d.filename || (withAi ? "report_ai.docx" : "report_charts.docx");
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-  }catch(e){ st.textContent = "导出失败：" + e; }
+  }catch(e){ const m = "导出失败：" + e; stDocxSet(m); expToast(m); }
   finally{ expBusy(false); }
 }
 /* ---------- 导出原始表格（Excel：原始数据表.xlsx） ---------- */
 async function exportTables(){
-  const st = document.getElementById("stDocx");
-  st.textContent = "正在整理原始表格并生成 Excel…";
+  stDocxSet("正在整理原始表格并生成 Excel…");
+  expToast("开始导出 Excel（原始数据表）…");
   expBusy(true);
   try{
     const r = await fetch("/api/export_tables", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({job: JOB})});
     const d = await r.json();
-    if(!d.ok){ st.textContent = "导出失败：" + (d.error || "?"); return; }
-    st.innerHTML = '✓ 已生成 <a href="' + d.file + '" target="_blank" rel="noopener">' + aiEsc(d.filename || "原始数据表.xlsx") + '</a>';
+    if(!d.ok){ const m = "导出失败：" + (d.error || "?"); stDocxSet(m); expToast(m); return; }
+    stDocxSet("", '✓ 已生成 <a href="' + aiEsc(d.file || "#") + '" target="_blank" rel="noopener">' + aiEsc(d.filename || "原始数据表.xlsx") + '</a>');
+    expToast("Excel 已生成：" + (d.filename || "原始数据表.xlsx"));
     const a = document.createElement("a");
     a.href = d.file + "?t=" + Date.now();
     a.download = d.filename || "原始数据表.xlsx";
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  }catch(e){ st.textContent = "导出失败：" + e; }
+  }catch(e){ const m = "导出失败：" + e; stDocxSet(m); expToast(m); }
   finally{ expBusy(false); }
 }
 (function(){
@@ -784,6 +880,10 @@ async function exportTables(){
 
 document.getElementById("boundary").addEventListener("submit", (e) => { e.preventDefault(); submitBoundary(); });
 document.getElementById("brestore").addEventListener("click", () => { fillBoundary(AUTO); submitBoundary(); });
+(function(){
+  const b2 = document.getElementById("bsubmit2");
+  if(b2) b2.addEventListener("click", function(){ submitBoundary(); });
+})();
 </script>
 """)
 
@@ -1350,11 +1450,13 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
     ai_models_json = json.dumps(ai_models, ensure_ascii=False).replace("</", "<\\/")
     v_ai_url = _esc_a(ai_def["url"])
     v_ai_key = ""   # 明文 Key 不写进 report.html（报告文件可能被转发；后端会自动回退读本机 app/ai_defaults.json）
+    _ai_key_ph = ("已保存于本机（不回显）；留空 = 用本机默认，填写则覆盖"
+                  if (ai_def.get("key") or "").strip() else "未保存；填 Key 后点「保存为默认配置」")
 
     econ_form_block = (
         '<section class="card">\n'
         '  <details>\n'
-        '    <summary>经济与环境参数（高级 · 留空项不计算；填完点「按此边界重新计算」）</summary>\n'
+        '    <summary>经济与环境参数（高级 · 留空项不计算；填完点本卡片底部的「按此参数重新计算」）</summary>\n'
         '    <p class="hint">这些量要你按自己的课题口径填，工具不替你编默认值：'
         '电力单价 / 物料·热输入单价 / 各部件 Z 驱动㶲经济学；CO₂e 因子驱动㶲环境学。'
         '整项全空 → 跳过该分析；部分填了 → 未填的按 0 参与。</p>\n'
@@ -1371,6 +1473,10 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
         '      <div class="grp">部件投资 Z（留空 = 0）</div>\n'
         f'      {z_inputs}\n'
         '    </div>\n'
+        '    <div class="btnrow">\n'
+        '      <button type="button" class="btn btn-primary" id="bsubmit2">按此参数重新计算</button>\n'
+        '      <span class="status" id="bstate2"></span>\n'
+        '    </div>\n'
         '  </details>\n'
         '</section>'
     )
@@ -1382,7 +1488,7 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
         '下方各处「AI 填」按钮与「导出 Word（含 AI 分析）」都使用这里的设置；某项留空时回退默认配置。</p>\n'
         '  <div class="bgrid">\n'
         f'      <label>API URL<input id="ai_url" value="{v_ai_url}" placeholder="https://api.deepseek.com/v1"></label>\n'
-        f'      <label>API Key<input id="ai_key" type="password" value="{v_ai_key}" placeholder="已保存于本机、不回显；留空 = 用本机默认，填写则覆盖"></label>\n'
+        f'      <label>API Key<input id="ai_key" type="password" value="{v_ai_key}" placeholder="{_ai_key_ph}"></label>\n'
         f'      <label>模型<select id="ai_model">{ai_model_opts}</select></label>\n'
         f'      <label>思考强度<select id="ai_effort">{ai_effort_opts}</select></label>\n'
         '  </div>\n'
@@ -1415,6 +1521,59 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
                         "<ul class='notes'>" + "".join(items_ai) + "</ul>")
     except Exception:
         ai_block = ""
+
+    # ---- 目的㶲效率（收益㶲 / 代价㶲，与 Excel / Word 表一致）----
+    purpose_block = ""
+    try:
+        _pe = []
+        _eap = job / "energy_analysis.json"
+        if _eap.is_file():
+            _ea = json.loads(_eap.read_text(encoding="utf-8"))
+            _pe = _ea.get("purpose_efficiency") or []
+        if _pe:
+            _prows = ""
+            for p in _pe:
+                if not isinstance(p, dict):
+                    continue
+                _eta = p.get("eta_pct")
+                try:
+                    _eta_txt = f"{float(_eta):.1f}" if _eta is not None else "—"
+                except Exception:
+                    _eta_txt = "—"
+                _nr = bool(p.get("no_range"))
+                _lo, _hi = p.get("ref_low_pct"), p.get("ref_high_pct")
+                if _nr:
+                    _rng = "—（耗散/低温/可逆）"
+                elif _lo is not None and _hi is not None:
+                    _rng = f"{float(_lo):.0f}–{float(_hi):.0f}%"
+                else:
+                    _rng = "—"
+                _ir = p.get("in_range")
+                _ir_txt = "—" if (_nr or _ir is None) else ("是" if _ir is True else "否")
+                _ir_cls = "" if (_nr or _ir is None) else (" ok" if _ir is True else " action")
+                _prows += (
+                    "<tr><td>" + html.escape(str(p.get("component", ""))) + "</td>"
+                    "<td>" + html.escape(str(p.get("type", ""))) + "</td>"
+                    "<td><b>" + _eta_txt + "%</b></td>"
+                    "<td>" + _fmt(p.get("benefit_kW"), 1) + "</td>"
+                    "<td>" + _fmt(p.get("cost_kW"), 1) + "</td>"
+                    "<td style='text-align:left;font-size:12.5px'>" + html.escape(str(p.get("basis") or "")) + "</td>"
+                    "<td>" + html.escape(_rng) + "</td>"
+                    "<td><span class='badge" + _ir_cls + "'>" + _ir_txt + "</span></td></tr>"
+                )
+            purpose_block = (
+                "<section class='card' id='sec-purpose'>"
+                "<h2>目的㶲效率 <span class='tag'>收益㶲 / 代价㶲，与文献参考区间对照</span></h2>"
+                "<p class='hint'>顶部 KPI 的 ε = E_P / E_F 是总㶲效率（保留率），含过路物料化学㶲，分离流程天然接近 100%，"
+                "不反映单个部件把多少代价㶲变成目的㶲。本表按部件类型定义收益㶲 / 代价㶲："
+                "压缩机/泵/透平 = ΔE物流 / 轴功；精馏塔 = 分离㶲 / 再沸热㶲（含低温冷量㶲）；换热器 = 冷侧㶲升 / 热侧㶲降。"
+                "冷却水排热等耗散部件、低温制冷/复温及可逆建模的换热器不套区间（标 —）；参考区间为文献常见工程范围，仅作量级对照。</p>"
+                "<div class='tablewrap'><table class='tbl'><thead><tr><th>部件</th><th>类型</th><th>目的㶲效率 [%]</th>"
+                "<th>收益㶲 [kW]</th><th>代价㶲 [kW]</th><th>计算口径</th><th>参考区间</th><th>在区间内</th></tr></thead><tbody>"
+                + _prows + "</tbody></table></div></section>"
+            )
+    except Exception:
+        purpose_block = ""
 
     # ---- 先进㶲 / 塔逐级剖面（原高级分析页并入报告）----
     advanced_exergy_block = ""
@@ -1490,6 +1649,7 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
         state_block=state_block,
         utility_tool_block=utility_tool_block,
         method_block=method_block,
+        purpose_block=purpose_block,
         advanced_exergy_block=advanced_exergy_block,
         stages_block=stages_block,
         pinch_block=pinch_block,
