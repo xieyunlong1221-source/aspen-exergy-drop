@@ -434,7 +434,7 @@ _BODY = Template(r"""
   <div class="kpi accent">
     <span class="lbl">㶲效率 ε</span>
     <span class="val">$eps</span>
-    <span class="sub">ε = E_P / E_F</span>
+    <span class="sub">总㶲效率 ε = E_P / E_F（含过路化学㶲；目的㶲效率见 ③ 诊断）</span>
   </div>
   <div class="kpi">
     <span class="lbl">输入㶲 E_F</span>
