@@ -829,12 +829,13 @@ def _formula_atoms(formula):
         return None
     toks = []
     _TWO_PREF = {"SI", "AL", "CA", "NA", "CL", "MG", "FE", "CU", "NI", "ZN", "MN", "CR",
-                 "PB", "SN", "AG", "AU", "PT", "HG", "TI", "BA", "SR", "LI", "BR"}
+                 "PB", "SN", "AG", "AU", "PT", "HG", "TI", "BA", "SR", "LI", "BR",
+                 "HE", "NE", "AR", "KR", "XE"}
     if letters.isupper() and len(letters) > 1:
         # 全大写（Aspen ANAME）：
-        #   · 无数字的两字母且本身是元素符号（PB/SN/CU/NI/CS…）→ 直接按元素；
+        #   · 无数字的两字母且在白名单里（PB/SN/CU/NI/AR/HE…）→ 直接按元素（CO/HF/NO 等化合物不在白名单，不误判为 Co/Hf）
         #   · 其余按白名单贪心匹配两位元素（SIO2→Si+O2、AL2O3→Al2+O3；CO2/CS2/SO2 不在白名单 → C+O2/C+S2/S+O2）
-        if len(letters) == 2 and _ATOMIC.get(letters) is not None and not re.search(r"\d", s):
+        if len(letters) == 2 and letters in _TWO_PREF and not re.search(r"\d", s):
             toks = [(letters, "")]
         if not toks:
             i = 0
