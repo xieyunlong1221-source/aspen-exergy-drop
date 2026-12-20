@@ -46,6 +46,173 @@ def _f(v, d=None):
         return d
 
 
+# ---------------------------------------------------------------------------
+# 目的㶲效率（收益㶲 / 代价㶲）—— 文献口径，按单元类型计算；参考区间取工程经验值
+# ---------------------------------------------------------------------------
+# 注意：与报告 KPI 的「总㶲效率」ε = E_P / E_F 不同。总㶲效率的分子分母都包含大量「过路」
+# 物料的化学㶲（对物理分离为主的流程几乎不变），数值天然接近 100%；文献常引用的
+# 「精馏塔 5–30%、压缩机 70–85%、全流程 40–65%」是收益㶲/代价㶲口径。
+_PURPOSE_REF = {
+    "Compressor": (70.0, 85.0), "Pump": (70.0, 85.0), "Turbine": (70.0, 85.0),
+    "RadFrac": (5.0, 30.0), "DSTWU": (5.0, 30.0), "Distl": (5.0, 30.0), "Extract": (5.0, 30.0),
+    "SimpleHeatExchanger": (60.0, 85.0), "HeatExchanger": (60.0, 85.0), "HeatX": (60.0, 85.0),
+}
+
+
+def _purpose_efficiency(conns: dict, comps: dict, terms: list) -> list:
+    """按单元类型计算「目的㶲效率 = 收益㶲 / 代价㶲」（%）。
+
+    口径（工程文献常用，与 KPI 的总㶲效率 E_P/E_F 区分）：
+      - 压缩机 / 泵：收益 = 物流㶲升 ΣE_out−ΣE_in；代价 = 轴功输入（含机械损失）
+      - 透平（或按焓差判为膨胀机的 Compr）：收益 = 输出功；代价 = 物流㶲降
+      - 精馏塔（有再沸热㶲输入）：收益 = 物流㶲增（分离㶲）；代价 = 再沸热㶲输入；无热输入的吸收塔不适用
+      - 换热器：两股流按端口配对，收益 = 冷侧物流㶲升，代价 = 热侧物流㶲降
+      - 单股加热/冷却器：加热 → 物流㶲升 / 热㶲输入；冷却 → 热㶲输出 / 物流㶲降
+        （未指定公用工程的换热器按可逆换热建模：热㶲 = 物流㶲变，目的㶲效率按构造≈100%，
+          属模型口径而非真实传热温差损失，basis 里注明）
+    """
+    ctype = {}
+    for k, v in (comps or {}).items():
+        if isinstance(v, dict):
+            # parsed.json 形式 {type: {name: {...}}} 或 {name: {...}}（含 type 字段）
+            if "type" in v or "inl" in v:
+                ctype[k] = str(v.get("type") or v.get("_type") or "?")
+            else:
+                for nm in v:
+                    ctype[nm] = k
+        else:
+            # ean.components 形式 {name: Component 对象}
+            ctype[k] = type(v).__name__
+    if not ctype:
+        return []
+    term_names = {str(t.get("connection")) for t in (terms or []) if isinstance(t, dict)}
+
+    def _E(c):
+        v = c.get("E")
+        if v is None:
+            v = c.get("energy_flow")
+        return float(v or 0.0) / 1000.0  # W → kW
+
+    mi, mo = {}, {}
+    mats = []
+    for cn, c in (conns or {}).items():
+        if not isinstance(c, dict) or (c.get("kind") or "material") != "material":
+            continue
+        e = _E(c)
+        tg, sc = c.get("target_component"), c.get("source_component")
+        if tg in ctype:
+            mi[tg] = mi.get(tg, 0.0) + e
+        if sc in ctype:
+            mo[sc] = mo.get(sc, 0.0) + e
+        mats.append((cn, c, e))
+    wi, wo = {}, {}
+    for cn, c in (conns or {}).items():
+        if not isinstance(c, dict) or c.get("kind") != "power" or str(cn) in term_names:
+            continue
+        e = _E(c)
+        tg, sc = c.get("target_component"), c.get("source_component")
+        # 内部功连接（如 电机→压缩机、泵电机→泵）也要计入：按目标/源分别归入功入/功出
+        if tg in ctype:
+            wi[tg] = wi.get(tg, 0.0) + e
+        if sc in ctype:
+            wo[sc] = wo.get(sc, 0.0) + e
+    hi, ho = {}, {}
+    for t in (terms or []):
+        if not isinstance(t, dict):
+            continue
+        b = str(t.get("block") or "")
+        e = float(t.get("exergy_kW") or 0.0)
+        if str(t.get("direction")) == "in":
+            hi[b] = hi.get(b, 0.0) + e
+        else:
+            ho[b] = ho.get(b, 0.0) + e
+
+    rows = []
+    for nm, t in ctype.items():
+        dmat = mo.get(nm, 0.0) - mi.get(nm, 0.0)
+        eta = None
+        basis = ""
+        benefit = cost = None
+        if t in ("Compressor", "Pump", "Turbine"):
+            w_in, w_out = wi.get(nm, 0.0), wo.get(nm, 0.0)
+            if w_in > 0.5 and dmat > 0:
+                eta = dmat / w_in * 100.0
+                basis = "ΔE_物流 / 轴功输入"
+                benefit, cost = dmat, w_in
+            elif w_out > 0.5 and dmat < 0:
+                eta = w_out / (-dmat) * 100.0
+                basis = "输出功 / ΔE_物流(降)"
+                benefit, cost = w_out, -dmat
+        elif t in ("RadFrac", "DSTWU", "Distl", "Extract"):
+            q = hi.get(nm, 0.0)
+            if q > 0.5 and dmat > 0:
+                eta = dmat / q * 100.0
+                basis = "ΔE_物流(分离㶲) / 再沸热㶲输入"
+                benefit, cost = dmat, q
+        elif t in ("HeatExchanger", "HeatX"):
+            ins = [x for x in mats if x[1].get("target_component") == nm]
+            outs = [x for x in mats if x[1].get("source_component") == nm]
+            pairs = []
+            if len(ins) == 1 and len(outs) == 1:
+                pairs = [(ins[0], outs[0])]
+            elif len(ins) > 1 and len(ins) == len(outs):
+                used = set()
+                okp = True
+                for ci in ins:
+                    tc = ci[1].get("target_connector")
+                    cand = [co for co in outs if co[1].get("source_connector") == tc and id(co) not in used]
+                    if tc is None or len(cand) != 1:
+                        okp = False
+                        break
+                    pairs.append((ci, cand[0]))
+                    used.add(id(cand[0]))
+                if not okp:
+                    pairs = []
+            gain = loss = 0.0
+            for ci, co in pairs:
+                dE = co[2] - ci[2]
+                if dE > 0:
+                    gain += dE
+                else:
+                    loss += -dE
+            if gain > 0.5 and loss > 0.5:
+                eta = gain / loss * 100.0
+                basis = "冷侧物流㶲升 / 热侧物流㶲降"
+                benefit, cost = gain, loss
+        elif t == "SimpleHeatExchanger":
+            if hi.get(nm, 0.0) > 0.5 and dmat > 0:
+                eta = dmat / hi[nm] * 100.0
+                basis = "ΔE_物流(升) / 热㶲输入"
+                benefit, cost = dmat, hi[nm]
+            elif ho.get(nm, 0.0) > 0.5 and dmat < 0:
+                eta = ho[nm] / (-dmat) * 100.0
+                basis = "热㶲输出 / ΔE_物流(降)"
+                benefit, cost = ho[nm], -dmat
+            if eta is not None and eta >= 99.5:
+                # 未指定公用工程的单股换热器按可逆换热建模（热㶲 = 物流热㶲变），≈100% 属模型口径
+                basis += "；未指定公用工程按可逆换热建模（≈100%，不含真实传热温差损失）"
+        if eta is None:
+            continue
+        ref = _PURPOSE_REF.get(t)
+        in_range = None
+        if ref is not None:
+            in_range = bool(ref[0] - 1e-9 <= eta <= ref[1] + 1e-9)
+        if t == "SimpleHeatExchanger" and eta >= 99.5:
+            in_range = None  # 可逆建模 ≈100%，不参与区间判定
+        rows.append({
+            "component": nm, "type": t,
+            "eta_pct": round(eta, 2),
+            "benefit_kW": round(benefit, 2) if benefit is not None else None,
+            "cost_kW": round(cost, 2) if cost is not None else None,
+            "basis": basis,
+            "ref_low_pct": ref[0] if ref else None,
+            "ref_high_pct": ref[1] if ref else None,
+            "in_range": in_range,
+        })
+    rows.sort(key=lambda r: (r["type"], r["component"]))
+    return rows
+
+
 def _prep_streams(streams, dt: float):
     """规范化流股并按 ΔTmin 平移到移位温位。返回 (hot, cold)。"""
     hot, cold = [], []
@@ -534,6 +701,45 @@ def build_diagnosis(out: dict) -> dict:
             f"系统㶲损 E_D = {_ed:,.1f} kW，㶲效率 ε = {_eps:.2f}%；按 IP = E_D×(1−ε) 估算，理论上最多还能减少约 {_ip:,.1f} kW 的㶲损"
             + (f"，对应单位产品㶲损 {_spec:,.0f} MJ/t" if _spec is not None else "")
             + "。IP 只是粗略上界（未区分可避免/不可避免、内生/外生）；部件级拆分见报告页「先进㶲」模块。")
+
+    # ---- 1c) 㶲效率口径说明 + 目的㶲效率（参考口径）----
+    pe = out.get("purpose_efficiency") or []
+    _bd = out.get("exergy_breakdown") or {}
+    _ef = _f(((_bd.get("E_F") or {}) if isinstance(_bd, dict) else {}).get("total_kW"))
+    if _eps is not None:
+        _edtxt = f"，E_D/E_F = {100.0 * _ed / _ef:.2f}%" if (_ed is not None and _ef) else ""
+        add("info", "㶲效率口径说明（为什么 KPI 的 ε 很高）",
+            f"KPI 的 ε = E_P / E_F = {_eps:.2f}% 是「总㶲效率（保留率）」：分子分母都包含大量过路物料的化学㶲"
+            f"（只经过流程、化学㶲几乎不变）{_edtxt}，所以对以物理分离/换热为主的流程天然接近 100%。"
+            f"文献常引用的参考区间（精馏塔 5–30%、压缩机 70–85%、换热器 60–85%、全流程 40–65%）是"
+            f"「目的㶲效率 = 收益㶲 / 代价㶲」口径，与本 KPI 定义不同，不能直接对比；"
+            f"判断过程好坏应看 E_D 的绝对值与部件分布（见下方「目的㶲效率」与㶲损表）。")
+    if pe:
+        groups: dict = {}
+        for r in pe:
+            groups.setdefault(r["type"], []).append(r)
+        parts = []
+        n_in = n_out = 0
+        for t, rs in groups.items():
+            lo, hi = rs[0].get("ref_low_pct"), rs[0].get("ref_high_pct")
+            items_txt = "、".join(f"{r['component']} {r['eta_pct']:.1f}%" for r in rs[:8])
+            if len(rs) > 8:
+                items_txt += f" 等 {len(rs)} 个"
+            rng = f"（参考 {lo:g}–{hi:g}%）" if lo is not None and hi is not None else ""
+            parts.append(f"{t}{rng}：{items_txt}")
+            for r in rs:
+                if r.get("in_range") is True:
+                    n_in += 1
+                elif r.get("in_range") is False:
+                    n_out += 1
+        add("info", "目的㶲效率（收益㶲 / 代价㶲，与文献区间对照）",
+            "按单元类型计算：压缩机/泵 = 物流㶲升 / 轴功输入；精馏塔 = 物流㶲增（分离㶲）/ 再沸热㶲输入；"
+            "换热器 = 冷侧物流㶲升 / 热侧物流㶲降；单股加热/冷却器 = 物流㶲变 / 热㶲输入(出)。"
+            + "；".join(parts) + "。"
+            + (f"在参考区间内 {n_in} 个、区间外 {n_out} 个；" if (n_in + n_out) else "")
+            + "区间外不等于算错（设备规模/工艺条件不同会偏离），仅作量级参考。"
+            + "无热输入的吸收塔等不适用目的㶲效率，看 E_D 即可；"
+            + "未指定公用工程的单股换热器按可逆换热建模（热㶲 = 物流㶲变），其目的㶲效率≈100% 属模型口径、不含真实传热温差损失。")
 
     # ---- 2) 夹点目标 ----
     matches: list = []
@@ -1070,6 +1276,10 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
                                     "p_in_bar": pin, "p_out_bar": pout})
     except Exception:
         negative_ed = []
+    try:
+        purpose_eff = _purpose_efficiency(conns, comps, terms)
+    except Exception:
+        purpose_eff = []
     out = {
         "kind": "energy_analysis", "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
         "dtmin_K": dtmin, "dtmin_default_K": dtmin,
@@ -1091,6 +1301,7 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
         "energy_summary": esum,
         "exergy_breakdown": getattr(ean, "_system_breakdown", None),
         "negative_ed": negative_ed,
+        "purpose_efficiency": purpose_eff,
     }
     try:
         build_diagnosis(out)
