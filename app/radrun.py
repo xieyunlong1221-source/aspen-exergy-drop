@@ -174,8 +174,8 @@ def _fac(table, unit, default=1.0):
     return table.get(_u(unit), default)
 
 
-def _comp_mw_kg_kmol(comps):
-    """组分分子量（kg/kmol）：thermo 按名称 → blackbox 常见别名表；取不到返回 None。"""
+def _comp_mw_kg_kmol(comps, tree=None):
+    """组分分子量（kg/kmol）：thermo 按名称 → Aspen DBNAME/ANAME → blackbox 别名表/式量解析；取不到返回 None。"""
     out = {}
     Chemical = None
     try:
@@ -183,21 +183,52 @@ def _comp_mw_kg_kmol(comps):
         Chemical = _C
     except Exception:
         Chemical = None
+    try:
+        import blackbox
+    except Exception:
+        blackbox = None
     for c in comps:
         v = None
-        if Chemical is not None:
-            try:
-                v = float(Chemical(str(c)).MW)  # thermo 的 MW 为 g/mol，数值即 kg/kmol
-            except Exception:
-                v = None
-        if v is None:
-            try:
-                import blackbox
-                w = blackbox._MW_KG_MOL.get(blackbox._norm_key(str(c)))
-                if w:
-                    v = float(w) * 1000.0
-            except Exception:
-                v = None
+        cands = [str(c)]
+        if tree is not None:
+            for tag in ("DBNAME", "ANAME"):
+                try:
+                    s = _gstr(tree, rf"\Data\Components\Specifications\Input\{tag}\{c}")
+                    if s and str(s) not in cands:
+                        cands.append(str(s))
+                except Exception:
+                    pass
+        for nm in cands:
+            if v is not None:
+                break
+            if Chemical is not None:
+                try:
+                    v = float(Chemical(nm).MW)  # thermo 的 MW 为 g/mol，数值即 kg/kmol
+                    break
+                except Exception:
+                    v = None
+            if blackbox is not None:
+                try:
+                    w = blackbox._MW_KG_MOL.get(blackbox._norm_key(nm))
+                    if w:
+                        v = float(w) * 1000.0
+                        break
+                except Exception:
+                    pass
+                try:
+                    _at, _mw = blackbox._thermo_atoms_mw(nm)
+                    if _mw:
+                        v = float(_mw) * 1000.0
+                        break
+                except Exception:
+                    pass
+                try:
+                    _fm = blackbox._formula_mass(nm)
+                    if _fm:
+                        v = float(_fm) * 1000.0
+                        break
+                except Exception:
+                    pass
         out[c] = v
     return out
 
@@ -309,14 +340,16 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
         T_K = _temp_to(Traw, tU, "K")
         for phase, key, flow_key, flow_u in (("L", "X", "LIQ_FLOW", fU), ("V", "Y", "VAP_FLOW", fvU)):
             fraw = _row(i, flow_key)
+            _wo = False   # 该虚拟流股仅由采出流量建（级间流为 0 / 全采出）：只作出口，不流向下游级
             if fraw is None or fraw <= 0:
-                # 级间流为 0 但该级有同相采出（如分凝器汽相采出）：用采出流量建虚拟流股，
+                # 级间流为 0 但该级有同相采出（如分凝器汽相采出、全采出级）：用采出流量建虚拟流股，
                 # 否则该级缺相态 h/s，能量与熵平衡会漏掉这份出口
                 _pk = "PROD_LFLOW" if phase == "L" else "PROD_VFLOW"
                 _pv = _row(i, _pk)
                 if _pv is not None and _pv > 0:
                     fraw = _pv
                     flow_u = (units or {}).get(_pk) or flow_u
+                    _wo = True
             if fraw is None or fraw <= 0:
                 continue
             flow_kmolh = fraw * _fac(_FLOW_MOL, flow_u)
@@ -357,7 +390,7 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
                 if _fu_node in _MASS_UNITS:
                     _mass_basis = True
                     _fconv = _MASS_UNITS[_fu_node]
-                    _mws = _comp_mw_kg_kmol(comps)
+                    _mws = _comp_mw_kg_kmol(comps, tree)
                     _miss_mw = [c for c in comps if _mws.get(c) is None]
                     if _miss_mw:
                         res["notes"].append("虚拟流股流量基准为质量单位（" + _fu_node + "），但以下组分取不到分子量，"
@@ -393,7 +426,7 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
                     nph.Value = 1
             except Exception:
                 continue
-            made[nm] = {"phase": phase, "stage": i, "T_K": T_K, "flow_kmolh": flow_kmolh}
+            made[nm] = {"phase": phase, "stage": i, "T_K": T_K, "flow_kmolh": flow_kmolh, "wo": _wo}
 
     if not made:
         res["notes"].append("没有可建的虚拟流股（逐级流量均为 0 或缺少 T/p）。")
@@ -429,7 +462,7 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
             "S_WK": s_jkgk * m_kg_s,
             "h_mol": (h_jkg * mw / 1000.0) if mw else None,
             "s_mol": (s_jkgk * mw / 1000.0) if mw else None,
-            "m_kg_s": m_kg_s, "vf": vf,
+            "m_kg_s": m_kg_s, "vf": vf, "wo": bool(info.get("wo")),
         }
     if miss:
         res["notes"].append("以下虚拟流股未读到 h/s：" + ", ".join(miss[:12]) + ("…" if len(miss) > 12 else ""))
@@ -463,12 +496,12 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
         # 所以相邻级进出直接用 LIQ_FLOW(i−1) / VAP_FLOW(i+1)，不按采出比例扣减。
         if i > 1:
             lo = E.get(("L", i - 1))
-            if lo:
+            if lo and not lo.get("wo"):
                 H_in += lo["H_W"]
                 S_in += lo["S_WK"]
         if i < n:
             vo = E.get(("V", i + 1))
-            if vo:
+            if vo and not vo.get("wo"):
                 H_in += vo["H_W"]
                 S_in += vo["S_WK"]
         for f in feed_by_stage.get(i, []):
@@ -478,16 +511,19 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
         H_out = (hi["H_W"] if hi else 0.0) + (vi["H_W"] if vi else 0.0)
         S_out = (hi["S_WK"] if hi else 0.0) + (vi["S_WK"] if vi else 0.0)
         # 采出：塔顶汽相采出（VAP_FLOW(1)=PROD_VFLOW(1)）与塔釜液相采出（LIQ_FLOW(N)=PROD_LFLOW(N)）已含在
-        # 级间流里，不能再加；只有中间级的侧线采出（液相 i<n、汽相 i>1）是额外出口，需补进 H_out/S_out
+        # 级间流里，不能再加；只有中间级的侧线采出（液相 i<n、汽相 i>1）是额外出口，需补进 H_out/S_out。
+        # 若该级同相虚拟流股本身就是用采出流量建的（wo=True，级间流为 0 / 全采出），H_out 里的 H_W 已是采出焓，不能再加一遍。
         if i < n:
             _pl = _row(i, "PROD_LFLOW")
-            if _pl is not None and _pl > 0 and hi and hi.get("h_mol") is not None and hi.get("s_mol") is not None:
+            if (_pl is not None and _pl > 0 and hi and not hi.get("wo")
+                    and hi.get("h_mol") is not None and hi.get("s_mol") is not None):
                 _pm = _pl * _fac(_FLOW_MOL, (units or {}).get("PROD_LFLOW") or fU) / 3.6   # kmol/h → mol/s
                 H_out += _pm * hi["h_mol"]
                 S_out += _pm * hi["s_mol"]
         if i > 1:
             _pv = _row(i, "PROD_VFLOW")
-            if _pv is not None and _pv > 0 and vi and vi.get("h_mol") is not None and vi.get("s_mol") is not None:
+            if (_pv is not None and _pv > 0 and vi and not vi.get("wo")
+                    and vi.get("h_mol") is not None and vi.get("s_mol") is not None):
                 _pm = _pv * _fac(_FLOW_MOL, (units or {}).get("PROD_VFLOW") or fvU) / 3.6
                 H_out += _pm * vi["h_mol"]
                 S_out += _pm * vi["s_mol"]
