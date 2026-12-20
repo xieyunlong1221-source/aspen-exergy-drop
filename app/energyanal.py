@@ -59,7 +59,7 @@ _PURPOSE_REF = {
 }
 
 
-def _purpose_efficiency(conns: dict, comps: dict, terms: list) -> list:
+def _purpose_efficiency(conns: dict, comps: dict, terms: list, T0: float = 298.15) -> list:
     """按单元类型计算「目的㶲效率 = 收益㶲 / 代价㶲」（%）。
 
     口径（工程文献常用，与 KPI 的总㶲效率 E_P/E_F 区分）：
@@ -133,22 +133,27 @@ def _purpose_efficiency(conns: dict, comps: dict, terms: list) -> list:
         eta = None
         basis = ""
         benefit = cost = None
+        no_range = False   # True：耗散部件 / 低温 / 可逆建模 → 不做参考区间判定
         if t in ("Compressor", "Pump", "Turbine"):
             w_in, w_out = wi.get(nm, 0.0), wo.get(nm, 0.0)
-            if w_in > 0.5 and dmat > 0:
+            if w_in > 0.01 and dmat > 0:
                 eta = dmat / w_in * 100.0
                 basis = "ΔE_物流 / 轴功输入"
                 benefit, cost = dmat, w_in
-            elif w_out > 0.5 and dmat < 0:
+            elif w_out > 0.01 and dmat < 0:
                 eta = w_out / (-dmat) * 100.0
                 basis = "输出功 / ΔE_物流(降)"
                 benefit, cost = w_out, -dmat
         elif t in ("RadFrac", "DSTWU", "Distl", "Extract"):
             q = hi.get(nm, 0.0)
-            if q > 0.5 and dmat > 0:
-                eta = dmat / q * 100.0
-                basis = "ΔE_物流(分离㶲) / 再沸热㶲输入"
-                benefit, cost = dmat, q
+            qc_ = ho.get(nm, 0.0)
+            cold_cost = abs(qc_) if qc_ < -0.01 else 0.0   # 冷凝器低于环境温度 → 冷量㶲也是代价
+            cost_tot = max(0.0, q) + cold_cost
+            if cost_tot > 0.01 and dmat > 0:
+                eta = dmat / cost_tot * 100.0
+                basis = ("ΔE_物流(分离㶲) / (再沸热㶲 + 冷凝冷量㶲)" if cold_cost > 0.01
+                         else "ΔE_物流(分离㶲) / 再沸热㶲输入")
+                benefit, cost = dmat, cost_tot
         elif t in ("HeatExchanger", "HeatX"):
             ins = [x for x in mats if x[1].get("target_component") == nm]
             outs = [x for x in mats if x[1].get("source_component") == nm]
@@ -169,36 +174,60 @@ def _purpose_efficiency(conns: dict, comps: dict, terms: list) -> list:
                 if not okp:
                     pairs = []
             gain = loss = 0.0
+            temps = []
             for ci, co in pairs:
                 dE = co[2] - ci[2]
                 if dE > 0:
                     gain += dE
                 else:
                     loss += -dE
-            if gain > 0.5 and loss > 0.5:
+                for cc in (ci[1], co[1]):
+                    try:
+                        if cc.get("T") is not None:
+                            temps.append(float(cc["T"]))
+                    except Exception:
+                        pass
+            subamb = bool(temps) and max(temps) < T0 - 1e-6
+            if gain > 0.01 and loss > 0.01:
                 eta = gain / loss * 100.0
-                basis = "冷侧物流㶲升 / 热侧物流㶲降"
+                basis = ("低温（全低于环境温度）：冷量㶲升 / 冷量㶲降" if subamb
+                         else "冷侧物流㶲升 / 热侧物流㶲降")
                 benefit, cost = gain, loss
+                if subamb:
+                    no_range = True
         elif t == "SimpleHeatExchanger":
-            if hi.get(nm, 0.0) > 0.5 and dmat > 0:
-                eta = dmat / hi[nm] * 100.0
+            hi_v, ho_v = hi.get(nm, 0.0), ho.get(nm, 0.0)
+            _tm = [x for x in (terms or []) if isinstance(x, dict) and str(x.get("block") or "") == nm]
+            _has_util = any(str(x.get("utility") or "").strip() for x in _tm)
+            if hi_v > 0.01 and dmat > 0:
+                eta = dmat / hi_v * 100.0
                 basis = "ΔE_物流(升) / 热㶲输入"
-                benefit, cost = dmat, hi[nm]
-            elif ho.get(nm, 0.0) > 0.5 and dmat < 0:
-                eta = ho[nm] / (-dmat) * 100.0
+                benefit, cost = dmat, hi_v
+            elif ho_v > 0.01 and dmat < 0:
+                eta = ho_v / (-dmat) * 100.0
                 basis = "热㶲输出 / ΔE_物流(降)"
-                benefit, cost = ho[nm], -dmat
+                benefit, cost = ho_v, -dmat
+                if _has_util:
+                    no_range = True
+                    basis += "；冷却水/公用工程排热（耗散部件，不套用 60–85% 区间）"
+            elif hi_v < -0.01 or ho_v < -0.01:
+                # 低于环境温度：冷量㶲为负（冷箱、制冷蒸发器/冷凝器等）
+                cost_v = abs(hi_v) if abs(hi_v) > 0.01 else abs(ho_v)
+                if cost_v > 0.01:
+                    eta = abs(dmat) / cost_v * 100.0
+                    basis = "低于环境温度（冷量㶲）：|ΔE_物流| / |冷量㶲|（制冷/深冷，不套用常规区间）"
+                    benefit, cost = abs(dmat), cost_v
+                    no_range = True
             if eta is not None and eta >= 99.5:
                 # 未指定公用工程的单股换热器按可逆换热建模（热㶲 = 物流热㶲变），≈100% 属模型口径
                 basis += "；未指定公用工程按可逆换热建模（≈100%，不含真实传热温差损失）"
+                no_range = True
         if eta is None:
             continue
         ref = _PURPOSE_REF.get(t)
         in_range = None
-        if ref is not None:
+        if ref is not None and not no_range:
             in_range = bool(ref[0] - 1e-9 <= eta <= ref[1] + 1e-9)
-        if t == "SimpleHeatExchanger" and eta >= 99.5:
-            in_range = None  # 可逆建模 ≈100%，不参与区间判定
         rows.append({
             "component": nm, "type": t,
             "eta_pct": round(eta, 2),
@@ -1102,9 +1131,11 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
             covered_blocks.add(cn)
             k += 1
             nm = cn if len(pairs) == 1 else f"{cn}#{k}"
+            _ts = round((Ti + To) / 2.0, 2) if iso else round(Ti, 2)
+            _tt = _ts if iso else round(To, 2)
             pinch_streams.append({
                 "name": nm, "block": cn, "unit": cn, "kind": kind,
-                "Ts": round(Ti, 2), "Tt": round(To, 2),
+                "Ts": _ts, "Tt": _tt,
                 "Q_kW": round(abs(dH_kW), 2),
                 "CP_kW_K": (0.0 if iso else round(abs(dH_kW) / abs(To - Ti), 4)),
                 "iso": iso, "source": "exchanger",
@@ -1280,7 +1311,8 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
     except Exception:
         negative_ed = []
     try:
-        purpose_eff = _purpose_efficiency(conns, comps, terms)
+        _t0_for_pe = _f(metrics.get("T0_K")) or _f(getattr(ean, "Tamb", None)) or 298.15
+        purpose_eff = _purpose_efficiency(conns, comps, terms, float(_t0_for_pe))
     except Exception:
         purpose_eff = []
     out = {
