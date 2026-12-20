@@ -497,6 +497,7 @@ def build_diagnosis(out: dict) -> dict:
     hot_util = _f(esum.get("hot_utility_total_kW"), _f(met.get("hot_utility_kW"), 0.0)) or 0.0
     cold_util = _f(esum.get("cold_utility_total_kW"), _f(met.get("cold_utility_kW"), 0.0)) or 0.0
     internal = _f(esum.get("internal_recovery_total_kW"), _f(met.get("internal_recovery_kW"), 0.0)) or 0.0
+    tol = max(1.0, 0.005 * max(1.0, hot_util, cold_util, cold_total, hot_total))
 
     # ---- 1) 第一定律闭合（热 + 功 − 机械/电机损失）----
     res = _f(met.get("energy_closure_residual_kW"))
@@ -563,7 +564,38 @@ def build_diagnosis(out: dict) -> dict:
         cold_sav = _f(met.get("cold_utility_saving_kW"), 0.0) or 0.0
         thr = max(1.0, 0.001 * min(hot_total, cold_total) if min(hot_total, cold_total) > 0 else 1.0)
         matches = []
-        if rec > thr:
+        if rec > thr and hot_util <= tol and cold_util <= tol:
+            qh_t = _f(met.get("pinch_QH_min_kW"), _f(pin.get("QH_min"), 0.0))
+            qc_t = _f(met.get("pinch_QC_min_kW"), _f(pin.get("QC_min"), 0.0))
+            add("info", f"夹点目标：工艺内部可回收 {rec:,.1f} kW（无外部公用工程）",
+                f"模型没有外部热/冷公用工程，全部为工艺间换热（热流股总放热 {hot_total:,.1f} kW = 冷流股总吸热 {cold_total:,.1f} kW）。"
+                f"按 ΔTmin = {dt:g} K 的夹点目标，最多可回收 {rec:,.1f} kW；尚有 QH_min = {_fm(qh_t, 2)} kW / "
+                f"QC_min = {_fm(qc_t, 2)} kW 的热量需跨越夹点传热——若流程含热泵/制冷循环（如冷凝器↔蒸发器），"
+                f"这正是提温/降温所必需的净外供与外排热量，可据此评估循环温升是否合理、能否降低温升或改用直接换热。")
+            for c in cold_s:
+                cts, ctt = _f(c.get("Ts"), 0.0) or 0.0, _f(c.get("Tt"), 0.0) or 0.0
+                cq = _f(c.get("Q_kW"), 0.0) or 0.0
+                for h in hot_s:
+                    hts, htt = _f(h.get("Ts"), 0.0) or 0.0, _f(h.get("Tt"), 0.0) or 0.0
+                    if hts - cts >= dt - 1e-6:
+                        mode = ("可满足全部温位" if hts - ctt >= dt - 1e-6
+                                else "可预热（达到目标温位仍需更高温位热源）")
+                        matches.append({
+                            "cold": c.get("name"), "hot": h.get("name"),
+                            "cold_range_C": [round(min(cts, ctt), 2), round(max(cts, ctt), 2)],
+                            "hot_range_C": [round(min(htt, hts), 2), round(max(htt, hts), 2)],
+                            "mode": mode, "cold_Q_kW": round(cq, 2),
+                            "cold_block": c.get("block"), "hot_block": h.get("block"),
+                        })
+                        break
+            if matches:
+                mtxt = "；".join(
+                    f"{m['cold']}（{m['cold_range_C'][0]:.1f}→{m['cold_range_C'][1]:.1f} °C）← {m['hot']}"
+                    f"（{m['hot_range_C'][0]:.1f}→{m['hot_range_C'][1]:.1f} °C，{m['mode']}）" for m in matches[:6])
+                add("action", "温位匹配建议（直接换热候选）",
+                    "按「热流股 Ts − 冷流股 Ts ≥ ΔTmin」筛选的候选组合：" + mtxt +
+                    "。仅按温位可行性筛选，实际换热网络还需核算热负荷匹配、换热面积、压降与可操作性。")
+        elif rec > thr:
             add("action", f"热集成可回收余热 {rec:,.1f} kW",
                 f"按 ΔTmin = {dt:g} K 的夹点目标，相对当前公用工程（热 {hot_util:,.1f} kW / 冷 {cold_util:,.1f} kW）"
                 f"理论节约上限：热公用工程 {hot_sav:,.1f} kW、冷公用工程 {cold_sav:,.1f} kW。"
@@ -683,14 +715,17 @@ def build_diagnosis(out: dict) -> dict:
     tol = max(1.0, 0.005 * max(1.0, hot_util, cold_util, cold_total, hot_total))
     rec_ok = bool(abs(d1) <= tol and abs(d2) <= tol)
     explained = bool(internal > 0 and (abs(d1 - internal) <= tol or abs(d2 + internal) <= tol))
+    no_util = bool(hot_util <= tol and cold_util <= tol and cold_total > tol and hot_total > tol
+                   and abs(cold_total - hot_total) <= tol)
     reconcile = {
         "cold_total_kW": round(cold_total, 2), "hot_total_kW": round(hot_total, 2),
         "hot_utility_kW": round(hot_util, 2), "cold_utility_kW": round(cold_util, 2),
         "internal_recovery_kW": round(internal, 2),
         "cold_total_minus_hot_utility_kW": round(d1, 2),
         "hot_total_minus_cold_utility_kW": round(d2, 2),
-        "ok": bool(rec_ok or explained),
+        "ok": bool(rec_ok or explained or no_util),
         "explained_by_internal_recovery": explained,
+        "all_internal_heat_exchange": no_util,
     }
     if pst:
         if rec_ok:
@@ -701,6 +736,11 @@ def build_diagnosis(out: dict) -> dict:
             add("ok", "夹点流股热量与公用工程汇总已对账（差额 = 内部热回收）",
                 f"冷流股总吸热 − 热公用工程 = {d1:+,.1f} kW；热流股总放热 − 冷公用工程 = {d2:+,.1f} kW；"
                 f"与内部热回收（热回收对/Aspen 能量流，{internal:,.1f} kW）一致：内部已回收的热量不再由外部公用工程提供。")
+        elif no_util:
+            add("ok", "夹点流股热量与公用工程汇总已对账（全部为工艺间换热）",
+                f"模型没有外部热/冷公用工程（热 {hot_util:,.1f} / 冷 {cold_util:,.1f} kW），冷流股总吸热与热流股总放热均为 "
+                f"{cold_total:,.1f} kW——全部是工艺物流之间的内部换热（如热泵/制冷循环的冷凝器与蒸发器），"
+                f"因此与公用工程汇总的差额就等于这份内部换热量，不是数据缺失。")
         else:
             detail = (f"冷流股总吸热 − 热公用工程 = {d1:+,.1f} kW；热流股总放热 − 冷公用工程 = {d2:+,.1f} kW。")
             detail += "可能原因：多进/多出换热单元按等温流股近似、Aspen 能量流/散热项口径差异，或部分热负荷未形成流股。"
@@ -804,9 +844,27 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
             "vapor": bool((_f(c.get("x"), 0.0) or 0.0) > 0.5),
         })
 
-    # ---- 1) 换热器工艺流股（单进单出）----
+    # ---- 1) 换热器工艺流股（单进单出按物流；多进多出如 2 进 2 出的换热器按端口配对）----
     pinch_streams: list = []
     covered_blocks: set = set()
+
+    def _pair_exchanger(ins: list, outs: list) -> list:
+        """给一个换热单元配 (进, 出) 物流对。单进单出直接配对；多股流按端口号配对。"""
+        if len(ins) == 1 and len(outs) == 1:
+            return [(ins[0], outs[0])]
+        pairs = []
+        used = set()
+        for ci in ins:
+            tc = ci.get("target_connector")
+            if tc is None:
+                return []
+            cand = [co for co in outs if co.get("source_connector") == tc and id(co) not in used]
+            if len(cand) != 1:
+                return []
+            pairs.append((ci, cand[0]))
+            used.add(id(cand[0]))
+        return pairs if len(used) == len(outs) else []
+
     for cn, comp in comps.items():
         cname = type(comp).__name__
         if cname not in ("SimpleHeatExchanger", "HeatExchanger", "HeatX"):
@@ -815,29 +873,35 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
                and c.get("target_component") == cn and (_f(c.get("m"), 0.0) or 0.0) > 0]
         outs = [c for c in conns.values() if isinstance(c, dict) and (c.get("kind") or "material") == "material"
                 and c.get("source_component") == cn and (_f(c.get("m"), 0.0) or 0.0) > 0]
-        if len(ins) != 1 or len(outs) != 1:
+        if not ins or not outs:
             continue
-        ci, co = ins[0], outs[0]
-        try:
-            Ti = float(ci["T"]) - 273.15
-            To = float(co["T"]) - 273.15
-            m = float(ci["m"])
-            dH_kW = m * (float(co["h"]) - float(ci["h"])) / 1000.0  # 物流吸热为正 → 放热为负
-        except Exception:
+        pairs = _pair_exchanger(ins, outs)
+        if not pairs:
             continue
-        if abs(To - Ti) < 0.05 or abs(dH_kW) < 1e-6:
-            continue
-        kind = "cold" if dH_kW > 0 else "hot"
-        covered_blocks.add(cn)
-        pinch_streams.append({
-            "name": cn, "block": cn, "unit": cn, "kind": kind,
-            "Ts": round(Ti, 2), "Tt": round(To, 2),
-            "Q_kW": round(abs(dH_kW), 2),
-            "CP_kW_K": round(abs(dH_kW) / abs(To - Ti), 4),
-            "iso": False, "source": "exchanger",
-            "stream_in": ci.get("name"), "stream_out": co.get("name"),
-            "utility": "", "mode": "exchanger",
-        })
+        k = 0
+        for ci, co in pairs:
+            try:
+                Ti = float(ci["T"]) - 273.15
+                To = float(co["T"]) - 273.15
+                m = float(ci["m"])
+                dH_kW = m * (float(co["h"]) - float(ci["h"])) / 1000.0  # 物流吸热为正 → 放热为负
+            except Exception:
+                continue
+            if abs(To - Ti) < 0.05 or abs(dH_kW) < 1e-6:
+                continue
+            kind = "cold" if dH_kW > 0 else "hot"
+            covered_blocks.add(cn)
+            k += 1
+            nm = cn if len(pairs) == 1 else f"{cn}#{k}"
+            pinch_streams.append({
+                "name": nm, "block": cn, "unit": cn, "kind": kind,
+                "Ts": round(Ti, 2), "Tt": round(To, 2),
+                "Q_kW": round(abs(dH_kW), 2),
+                "CP_kW_K": round(abs(dH_kW) / abs(To - Ti), 4),
+                "iso": False, "source": "exchanger",
+                "stream_in": ci.get("name"), "stream_out": co.get("name"),
+                "utility": "", "mode": "exchanger",
+            })
 
     # ---- 2) 其余热负荷项（等温流股）----
     for t in terms:
@@ -1012,7 +1076,7 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
         "method": {
             "pinch": "移位温位法（Kemp / Linnhoff）：热流股 −ΔTmin/2、冷流股 +ΔTmin/2；问题表热量级联；"
                      "QH_min=max(0,−min S)，QC_min=QH_min+S_last；夹点为级联热流为 0 的温位。",
-            "streams": "换热器流股取进出口物流真实温度与焓差；其余热负荷项按等温流股记在工艺温位"
+            "streams": "换热器流股取进出口物流真实温度与焓差（单进单出直接取；2 进 2 出等多股流换热器按端口号配对）；其余热负荷项按等温流股记在工艺温位"
                        "（塔底/塔顶温度，不可得时取公用工程供温）。",
             "composite": "热复合曲线 x=QH_min+hot_above(T*)；冷复合曲线 x=cold_above(T*)；两曲线水平间距=级联热流，重叠=最大热回收。",
             "saving": "公用工程节约 = 当前公用工程负荷 − 夹点目标（理论上限，未计换热网络投资与可行性约束）。",
