@@ -130,6 +130,10 @@ def _press_to(v, fu, tu):
     tu = str(tu or "").strip().lower()
     if v is None:
         return None
+    if fu == "psig":
+        # 表压 → 绝压：加 1 atm（14.6959 psi）
+        v = float(v) + 14.6959
+        fu = "psi"
     if fu == tu or not tu:
         return v
     a, b = _PA.get(fu), _PA.get(tu)
@@ -294,13 +298,23 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
                 tu = tn.UnitString or "C"
                 pu = pn.UnitString or "bar"
             okc = True
+            # 虚拟流股 FLOW 节点按其自身单位写入（通常 kmol/hr；若模型用 kmol/s、lbmol/hr 等需换算）
+            _fconv = 1.0
+            _nd0 = tree.FindNode(b + rf"\FLOW\MIXED\{comps[0]}") if comps else None
+            if _nd0 is not None:
+                _fu_node = str(_nd0.UnitString or "").strip().lower().replace(" ", "")
+                _fconv = {"kmol/hr": 1.0, "kmol/h": 1.0, "kgmol/hr": 1.0, "kgmol/h": 1.0,
+                          "kmol/sec": 1.0 / 3600.0, "kmol/s": 1.0 / 3600.0, "kgmol/sec": 1.0 / 3600.0,
+                          "mol/hr": 1000.0, "mol/h": 1000.0, "gmol/hr": 1000.0,
+                          "mol/sec": 1000.0 / 3600.0, "mol/s": 1000.0 / 3600.0,
+                          "lbmol/hr": 2.2046226, "lbmol/sec": 2.2046226 / 3600.0}.get(_fu_node, 1.0)
             for c in comps:
                 nd = tree.FindNode(b + rf"\FLOW\MIXED\{c}")
                 if nd is None:
                     okc = False
                     break
                 try:
-                    nd.Value = float((X if phase == "L" else Y)[i][c]) * flow_kmolh
+                    nd.Value = float((X if phase == "L" else Y)[i][c]) * flow_kmolh * _fconv
                 except Exception:
                     okc = False
                     break
@@ -396,6 +410,19 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
             S_in += mol_s * f["s_J_molK"]
         H_out = (hi["H_W"] if hi else 0.0) + (vi["H_W"] if vi else 0.0)
         S_out = (hi["S_WK"] if hi else 0.0) + (vi["S_WK"] if vi else 0.0)
+        # 级采出（侧线 / 塔顶 / 塔底采出）也是级出口：其组成与温压同该级液相/汽相，
+        # 故按同相 h_mol、s_mol × 采出摩尔流量计入 H_out / S_out（漏计会使该级焓熵不闭合）
+        for _pk, _ph in (("PROD_LFLOW", "L"), ("PROD_VFLOW", "V")):
+            _praw = _row(i, _pk)
+            if _praw is not None and _praw > 0:
+                _pu = (units or {}).get(_pk) or (fU if _ph == "L" else fvU)
+                _src = E.get((_ph, i))
+                if _src and _src.get("h_mol") is not None and _src.get("s_mol") is not None:
+                    _pmol_s = _praw * _fac(_FLOW_MOL, _pu) / 3.6   # kmol/h → mol/s
+                    H_out += _pmol_s * _src["h_mol"]
+                    S_out += _pmol_s * _src["s_mol"]
+                else:
+                    res["notes"].append(f"第 {i} 级采出 {_pk} 缺同相焓熵，未计入该级能量/熵平衡。")
         qraw = _row(i, "DUTY")
         Q_W = (qraw * _fac(_POWER, qU)) if qraw is not None else 0.0
         resid = (H_in + Q_W) - H_out
@@ -499,7 +526,17 @@ def main() -> int:
             _status(d, state="running", stage="运行模型（Run2）")
             app.Engine.Run2()
             tree = app.Tree
+            # T0 取任务参考环境温度（parsed.json ambient_conditions.Tamb），缺省 298.15 K
             T0 = T_AMBIENT_K
+            for _pp in (d / "parsed.json", d.parent / "parsed.json"):
+                try:
+                    if _pp.is_file():
+                        _amb = (json.loads(_pp.read_text(encoding="utf-8")).get("ambient_conditions") or {}).get("Tamb")
+                        if _amb:
+                            T0 = float(_amb)
+                            break
+                except Exception:
+                    pass
 
             outp_blocks = tree.FindNode(r"\Data\Blocks")
             blocks = []
