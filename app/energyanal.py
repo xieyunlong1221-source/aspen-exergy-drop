@@ -28,8 +28,13 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import time
 from pathlib import Path
+
+_APP_DIR = Path(__file__).resolve().parent
+if str(_APP_DIR) not in sys.path:
+    sys.path.insert(0, str(_APP_DIR))
 
 _TOL = 1e-6
 
@@ -240,6 +245,7 @@ def _purpose_efficiency(conns: dict, comps: dict, terms: list, T0: float = 298.1
             "basis": basis,
             "ref_low_pct": ref[0] if ref else None,
             "ref_high_pct": ref[1] if ref else None,
+            "no_range": no_range,
             "in_range": in_range,
         })
     rows.sort(key=lambda r: (r["type"], r["component"]))
@@ -533,110 +539,215 @@ def _pinch_pngs(job: Path, pin: dict, sweep: list | None = None) -> list:
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib import rcParams
+        import chartstyle as cs
 
-        rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-        rcParams["axes.unicode_minus"] = False
+        cs.apply_style(rcParams)
         job = Path(job)
+        dt_val = _f(pin.get("dtmin"))
+        dt_str = f"{dt_val:g}" if dt_val is not None else "—"
 
         # 1) 复合曲线
         hc = pin.get("hot_composite") or []
         cc = pin.get("cold_composite") or []
         if len(hc) > 1 or len(cc) > 1:
-            fig, ax = plt.subplots(figsize=(7.8, 4.9), dpi=170)
-            rec = pin.get("heat_recovery") or 0.0
-            qh = pin.get("QH_min") or 0.0
+            fig, ax = plt.subplots(figsize=(8.6, 5.4), dpi=cs.DEFAULT_DPI)
+            rec = _f(pin.get("heat_recovery"), 0.0) or 0.0
+            qh = _f(pin.get("QH_min"), 0.0) or 0.0
+            qc = _f(pin.get("QC_min"), 0.0) or 0.0
+
+            hc_x = [p[0] for p in hc]
+            hc_y = [p[1] for p in hc]
+            cc_x = [p[0] for p in cc]
+            cc_y = [p[1] for p in cc]
+            all_x = hc_x + cc_x
+            all_y = hc_y + cc_y
+            xmin, xmax = min(all_x), max(all_x)
+            ymin, ymax = min(all_y), max(all_y)
+            xspan = max(xmax - xmin, 1.0)
+            yspan = max(ymax - ymin, 1.0)
+
             if rec > 1e-6 and len(cc) > 1:
                 # 重叠段（可回收热量）：[QH_min, QH_min + recovery]（冷复合曲线从 QH_min 起向右）
-                ax.axvspan(qh, qh + rec, color="#FFF3D6", alpha=0.75, lw=0, zorder=0)
+                ax.axvspan(qh, qh + rec, color=cs.PALETTE["amber_fill"], alpha=0.82, lw=0, zorder=0)
             if len(hc) > 1:
-                ax.plot([p[0] for p in hc], [p[1] for p in hc], color="#F53F3F", lw=2.0, zorder=3,
+                ax.plot(hc_x, hc_y, color=cs.PALETTE["red"], lw=2.2, zorder=3,
                         label="热复合曲线 HCC（放热）")
             if len(cc) > 1:
-                ax.plot([p[0] for p in cc], [p[1] for p in cc], color="#165DFF", lw=2.0, zorder=3,
+                ax.plot(cc_x, cc_y, color=cs.PALETTE["navy"], lw=2.2, zorder=3,
                         label="冷复合曲线 CCC（吸热）")
-            # 夹点线
-            pts = pin.get("pinch_shifted") or []
-            for i, t in enumerate(pts):
-                ax.axhline(t, color="#86909c", ls="--", lw=0.8, zorder=1)
-                th = (pin.get("pinch_hot") or [None])[i] if i < len(pin.get("pinch_hot") or []) else None
-                tc = (pin.get("pinch_cold") or [None])[i] if i < len(pin.get("pinch_cold") or []) else None
-                if i == 0:
-                    ax.annotate(f"夹点 T*={t:.1f} °C（热侧 {th} / 冷侧 {tc} °C）", xy=(0.02, t),
-                                xycoords=("axes fraction", "data"), xytext=(2, 4), textcoords="offset points",
-                                fontsize=8.2, color="#4e5969",
-                                bbox=dict(boxstyle="round,pad=0.22", fc="white", ec="none", alpha=0.80))
-            ymin, ymax = ax.get_ylim()
-            y_arr = ymax - 0.06 * (ymax - ymin)
+
+            # 扩展比例尺，在曲线上方专设净空带放置热回收双箭头，避免遮挡曲线
+            ax.set_xlim(xmin - 0.05 * xspan, xmax + 0.08 * xspan)
+            ax.set_ylim(ymin - 0.09 * yspan, ymax + 0.18 * yspan)
+            cs.style_axes(ax, grid_axis="both", minor_ticks=True)
+
+            y_arr = ymax + 0.068 * yspan
             if rec > 1e-6:
+                ax.vlines([qh, qh + rec], ymin, y_arr, colors=cs.PALETTE["amber"],
+                          linestyles=":", lw=0.75, alpha=0.65, zorder=1)
                 ax.annotate("", xy=(qh, y_arr), xytext=(qh + rec, y_arr),
-                            arrowprops=dict(arrowstyle="<->", color="#b88230", lw=1.2))
-                ax.text(qh + rec / 2.0, y_arr + 0.012 * (ymax - ymin), f"最大热回收 {rec:,.1f} kW",
-                        ha="center", va="bottom", fontsize=8.2, color="#874d00")
-            ax.set_xlabel("累计换热量 [kW]（自高温端起，热/冷复合曲线间距 = 级联热流）", fontsize=9.3, color="#4e5969")
-            ax.set_ylabel("移位温位 T* [°C]", fontsize=9.5, color="#4e5969")
-            ax.set_title(f"复合曲线（ΔTmin = {pin.get('dtmin'):g} K）：QH_min={qh:,.1f} kW，QC_min={pin.get('QC_min', 0):,.1f} kW，"
-                         f"热回收={rec:,.1f} kW", fontsize=10.8, color="#1d2129")
-            ax.grid(ls=":", alpha=0.45)
-            ax.legend(fontsize=8.5, frameon=False, loc="lower right")
-            for sp in ("top", "right"):
-                ax.spines[sp].set_visible(False)
+                            arrowprops=dict(arrowstyle="<->", color=cs.PALETTE["amber_ink"], lw=1.25), zorder=5)
+                ax.text(qh + rec / 2.0, y_arr + 0.018 * yspan, f"最大热回收 $R = {rec:,.1f}$ kW",
+                        ha="center", va="bottom", fontsize=8.8, color=cs.PALETTE["amber_ink"],
+                        bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="none", alpha=0.88), zorder=6)
+
+            ax.set_xlabel("累计换热量 $Q$ [kW]（自高温端起，热/冷复合曲线水平间距 = 级联热流）",
+                          fontsize=9.6, color=cs.PALETTE["label"], labelpad=6)
+            ax.set_ylabel(r"移位温位 $T^*$ [$^\circ\mathrm{C}$]",
+                          fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
+            ax.set_title(
+                f"复合曲线（$\\Delta T_{{\\min}} = {dt_str}$ K）："
+                f"$Q_{{\\mathrm{{H}},\\min}} = {qh:,.1f}$ kW，$Q_{{\\mathrm{{C}},\\min}} = {qc:,.1f}$ kW，$R = {rec:,.1f}$ kW",
+                fontsize=11.0, fontweight="bold", color=cs.PALETTE["ink"], pad=26,
+            )
+            ax.legend(fontsize=8.8, frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=2)
+
+            # 夹点线与防重叠标注（先 tight_layout 冻结真实像素坐标系，同时避开曲线与上方热回收双箭头）
+            pts = pin.get("pinch_shifted") or []
+            for t in pts:
+                ax.axhline(t, color=cs.PALETTE["muted"], ls="--", lw=0.85, alpha=0.8, zorder=1)
             fig.tight_layout()
-            fig.savefig(str(job / "composite.png"), dpi=170, bbox_inches="tight", facecolor="white")
+            if pts:
+                t0 = _f(pts[0])
+                th0 = _f((pin.get("pinch_hot") or [None])[0]) if pin.get("pinch_hot") else None
+                tc0 = _f((pin.get("pinch_cold") or [None])[0]) if pin.get("pinch_cold") else None
+                if t0 is not None:
+                    ref_pts = hc if len(hc) > 1 else cc
+                    nearest = min(ref_pts, key=lambda p: abs(p[1] - t0))
+                    x_pin = nearest[0]
+                    ax.scatter([x_pin], [t0], s=44, fc="white", ec=cs.PALETTE["ink"], lw=1.4, zorder=6)
+                    if th0 is not None and tc0 is not None:
+                        lbl_p = f"夹点 $T^* = {t0:.1f}\\,^\\circ\\mathrm{{C}}$（热 {th0:.1f} / 冷 {tc0:.1f} °C）"
+                    else:
+                        lbl_p = f"夹点 $T^* = {t0:.1f}\\,^\\circ\\mathrm{{C}}$"
+                    try:
+                        fig.canvas.draw()
+                    except Exception:
+                        pass
+                    avoid_c = cs.sample_curve_boxes(ax, hc_x, hc_y, pad_px=6.0) + cs.sample_curve_boxes(ax, cc_x, cc_y, pad_px=6.0)
+                    if rec > 1e-6:
+                        try:
+                            p1 = ax.transData.transform((qh, y_arr))
+                            p2 = ax.transData.transform((qh + rec, y_arr + 0.08 * yspan))
+                            pmid = ax.transData.transform((qh + rec / 2.0, y_arr + 0.04 * yspan))
+                            avoid_c.append((
+                                min(p1[0], p2[0], pmid[0] - 95.0) - 16.0,
+                                min(p1[1], p2[1]) - 8.0,
+                                max(p1[0], p2[0], pmid[0] + 95.0) + 16.0,
+                                max(p1[1], p2[1]) + 18.0,
+                            ))
+                        except Exception:
+                            pass
+                    cs.place_labels(ax, fig, [(x_pin, t0, lbl_p, cs.PALETTE["ink"])],
+                                    fontsize=8.4, avoid_boxes=avoid_c)
+
+            fig.savefig(str(job / "composite.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
             plt.close(fig)
             made.append("composite.png")
 
         # 2) 总复合曲线 GCC
         g = pin.get("grand_composite") or []
         if len(g) > 1:
-            fig, ax = plt.subplots(figsize=(7.0, 4.6), dpi=170)
+            fig, ax = plt.subplots(figsize=(8.0, 5.2), dpi=cs.DEFAULT_DPI)
             xs = [p[0] for p in g]
             ys = [p[1] for p in g]
-            ax.fill_betweenx(ys, 0, xs, color="#e8f0ff", alpha=0.65, lw=0)
-            ax.plot(xs, ys, color="#165DFF", lw=2.0, zorder=3)
+            xmax = max(xs) if xs else 1.0
+            xspan = max(xmax, 1.0)
+            ymin, ymax = min(ys), max(ys)
+            yspan = max(ymax - ymin, 1.0)
+
+            ax.fill_betweenx(ys, 0, xs, color=cs.PALETTE["navy_fill"], alpha=0.85, lw=0, zorder=1)
+            ax.plot(xs, ys, color=cs.PALETTE["navy"], lw=2.1, zorder=3)
             for t in pin.get("pinch_shifted") or []:
-                ax.axhline(t, color="#86909c", ls="--", lw=0.8)
-            ax.axvline(0, color="#86909c", lw=0.8)
-            if pin.get("pinch_shifted_main") is not None:
-                ax.annotate(f"夹点 T*={pin['pinch_shifted_main']} °C", xy=(0.02, pin["pinch_shifted_main"]),
-                            xycoords=("axes fraction", "data"), xytext=(2, 4), textcoords="offset points",
-                            fontsize=8.2, color="#4e5969",
-                            bbox=dict(boxstyle="round,pad=0.22", fc="white", ec="none", alpha=0.80))
-            ax.set_xlabel("级联热流 H [kW]（顶端 QH_min → 底端 QC_min）", fontsize=9.3, color="#4e5969")
-            ax.set_ylabel("移位温位 T* [°C]", fontsize=9.5, color="#4e5969")
-            ax.set_title(f"总复合曲线 GCC（ΔTmin = {pin.get('dtmin'):g} K）", fontsize=11.2, color="#1d2129")
-            ax.grid(ls=":", alpha=0.45)
-            for sp in ("top", "right"):
-                ax.spines[sp].set_visible(False)
+                ax.axhline(t, color=cs.PALETTE["muted"], ls="--", lw=0.85, alpha=0.8, zorder=2)
+            ax.axvline(0, color=cs.PALETTE["spine"], lw=0.9, zorder=2)
+
+            ax.set_xlim(-0.06 * xspan, xmax + 0.30 * xspan)
+            ax.set_ylim(ymin - 0.12 * yspan, ymax + 0.14 * yspan)
+            cs.style_axes(ax, grid_axis="both", minor_ticks=True)
+
+            ax.set_xlabel(r"级联热流 $H$ [kW]（顶端 $Q_{\mathrm{H},\min} \rightarrow$ 底端 $Q_{\mathrm{C},\min}$）",
+                          fontsize=9.6, color=cs.PALETTE["label"], labelpad=6)
+            ax.set_ylabel(r"移位温位 $T^*$ [$^\circ\mathrm{C}$]",
+                          fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
+            ax.set_title(f"总复合曲线 GCC（$\\Delta T_{{\\min}} = {dt_str}$ K）",
+                         fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=12)
             fig.tight_layout()
-            fig.savefig(str(job / "gcc.png"), dpi=170, bbox_inches="tight", facecolor="white")
+
+            gcc_items = []
+            if xs[0] > 1e-6:
+                ax.scatter([xs[0]], [ys[0]], s=36, c=cs.PALETTE["red"], edgecolors="white", lw=0.9, zorder=5)
+                gcc_items.append((xs[0], ys[0], f"$Q_{{\\mathrm{{H}},\\min}} = {xs[0]:,.1f}$ kW", cs.PALETTE["red"]))
+            t_pin = _f(pin.get("pinch_shifted_main"))
+            if t_pin is not None:
+                ax.scatter([0.0], [t_pin], s=44, fc="white", ec=cs.PALETTE["ink"], lw=1.4, zorder=6)
+                gcc_items.append((0.0, t_pin, f"夹点 $T^* = {t_pin:.1f}\\,^\\circ\\mathrm{{C}}$", cs.PALETTE["ink"]))
+            if xs[-1] > 1e-6:
+                ax.scatter([xs[-1]], [ys[-1]], s=36, c=cs.PALETTE["navy"], edgecolors="white", lw=0.9, zorder=5)
+                gcc_items.append((xs[-1], ys[-1], f"$Q_{{\\mathrm{{C}},\\min}} = {xs[-1]:,.1f}$ kW", cs.PALETTE["navy"]))
+            if gcc_items:
+                try:
+                    fig.canvas.draw()
+                except Exception:
+                    pass
+                cs.place_labels(ax, fig, gcc_items, fontsize=8.6,
+                                avoid_boxes=cs.sample_curve_boxes(ax, xs, ys, pad_px=6.0))
+
+            fig.savefig(str(job / "gcc.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
             plt.close(fig)
             made.append("gcc.png")
 
         # 3) ΔTmin 灵敏度
         sw = [r for r in (sweep or []) if r.get("QH_min") is not None]
         if len(sw) > 1:
-            fig, ax = plt.subplots(figsize=(7.6, 4.3), dpi=170)
+            fig, ax = plt.subplots(figsize=(8.4, 5.0), dpi=cs.DEFAULT_DPI)
             dx = [r["dtmin"] for r in sw]
-            ax.plot(dx, [r["QH_min"] for r in sw], color="#F53F3F", lw=2.0, marker="o", ms=3.6,
-                    label="最小热公用工程 QH_min")
-            ax.plot(dx, [r["QC_min"] for r in sw], color="#165DFF", lw=1.8, marker="s", ms=3.4, ls="--",
-                    label="最小冷公用工程 QC_min")
-            ax.plot(dx, [r["heat_recovery"] for r in sw], color="#00B42A", lw=2.0, marker="^", ms=3.8,
-                    ls="--", label="最大热回收量 R")
-            d0 = pin.get("dtmin")
+            y_qh = [r["QH_min"] for r in sw]
+            y_qc = [r["QC_min"] for r in sw]
+            y_rec = [r["heat_recovery"] for r in sw]
+            ax.plot(dx, y_qh, color=cs.PALETTE["red"], lw=2.1, marker="o", ms=4.2,
+                    markeredgecolor="white", markeredgewidth=0.6,
+                    label=r"最小热公用工程 $Q_{\mathrm{H},\min}$", zorder=3)
+            ax.plot(dx, y_qc, color=cs.PALETTE["navy"], lw=2.0, marker="s", ms=4.0, ls="--",
+                    markeredgecolor="white", markeredgewidth=0.6,
+                    label=r"最小冷公用工程 $Q_{\mathrm{C},\min}$", zorder=3)
+            ax.plot(dx, y_rec, color=cs.PALETTE["green"], lw=2.1, marker="^", ms=4.4, ls="-.",
+                    markeredgecolor="white", markeredgewidth=0.6,
+                    label=r"最大热回收量 $R$", zorder=3)
+
+            all_sy = [v for v in (y_qh + y_qc + y_rec) if v is not None]
+            sy_min, sy_max = (min(all_sy), max(all_sy)) if all_sy else (0.0, 1.0)
+            sy_span = max(sy_max - sy_min, 1.0)
+            sx_span = max(max(dx) - min(dx), 1.0)
+            ax.set_xlim(min(dx) - 0.06 * sx_span, max(dx) + 0.06 * sx_span)
+            y_lo = max(0.0, sy_min - 0.06 * sy_span) if sy_min >= 0 else (sy_min - 0.08 * sy_span)
+            y_hi = sy_max + 0.18 * sy_span
+            ax.set_ylim(y_lo, y_hi)
+            cs.style_axes(ax, grid_axis="both", minor_ticks=True)
+
+            d0 = _f(pin.get("dtmin"))
             if d0 is not None:
-                ax.axvline(d0, color="#86909c", ls=":", lw=1.0)
-                ax.annotate(f"当前 ΔTmin={d0:g} K", xy=(d0, 0.04), xycoords=("data", "axes fraction"),
-                            xytext=(4, 0), textcoords="offset points", fontsize=8.2, color="#4e5969")
-            ax.set_xlabel("最小传热温差 ΔTmin [K]", fontsize=9.5, color="#4e5969")
-            ax.set_ylabel("热负荷 [kW]", fontsize=9.5, color="#4e5969")
-            ax.set_title("ΔTmin 灵敏度分析：公用工程目标与最大热回收量", fontsize=11.2, color="#1d2129")
-            ax.grid(ls=":", alpha=0.45)
-            ax.legend(fontsize=8.5, frameon=False)
-            for sp in ("top", "right"):
-                ax.spines[sp].set_visible(False)
+                ax.axvline(d0, color=cs.PALETTE["muted"], ls=":", lw=1.15, zorder=2)
+                on_left = d0 <= (min(dx) + max(dx)) / 2.0
+                ax.annotate(
+                    f"当前 $\\Delta T_{{\\min}} = {d0:g}$ K",
+                    xy=(d0, y_hi - 0.05 * (y_hi - y_lo)),
+                    xytext=(6 if on_left else -6, 0),
+                    textcoords="offset points",
+                    ha="left" if on_left else "right",
+                    va="top",
+                    fontsize=8.6,
+                    color=cs.PALETTE["ink"],
+                    bbox=dict(boxstyle="round,pad=0.22", fc="white", ec=cs.PALETTE["grid"], lw=0.6, alpha=0.92),
+                    zorder=5,
+                )
+            ax.set_xlabel(r"最小传热温差 $\Delta T_{\min}$ [K]", fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
+            ax.set_ylabel("热负荷 [kW]", fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
+            ax.set_title(r"$\Delta T_{\min}$ 灵敏度分析：公用工程目标与最大热回收量",
+                         fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=26)
+            ax.legend(fontsize=8.8, frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.01), ncol=3)
             fig.tight_layout()
-            fig.savefig(str(job / "dtmin_sweep.png"), dpi=170, bbox_inches="tight", facecolor="white")
+            fig.savefig(str(job / "dtmin_sweep.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
             plt.close(fig)
             made.append("dtmin_sweep.png")
     except Exception:
@@ -757,10 +868,11 @@ def build_diagnosis(out: dict) -> dict:
         n_in = n_out = 0
         for t, rs in groups.items():
             lo, hi = rs[0].get("ref_low_pct"), rs[0].get("ref_high_pct")
+            has_applicable = any(not r.get("no_range") for r in rs)
             items_txt = "、".join(f"{r['component']} {r['eta_pct']:.1f}%" for r in rs[:8])
             if len(rs) > 8:
                 items_txt += f" 等 {len(rs)} 个"
-            rng = f"（参考 {lo:g}–{hi:g}%）" if lo is not None and hi is not None else ""
+            rng = f"（参考 {lo:g}–{hi:g}%）" if (has_applicable and lo is not None and hi is not None) else ""
             parts.append(f"{t}{rng}：{items_txt}")
             for r in rs:
                 if r.get("in_range") is True:

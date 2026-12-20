@@ -100,9 +100,15 @@ def _power_to_kw(v, u):
         v = float(v)
     except Exception:
         return None
-    f = {"kw": 1.0, "w": 1e-3, "j/s": 1e-3, "mw": 1e3, "btu/hr": 0.293071e-3, "btu/h": 0.293071e-3,
-         "cal/sec": 0.004184, "cal/s": 0.004184, "kcal/hr": 1.163e-3, "kcal/h": 1.163e-3,
-         "gj/hr": 277.77778, "gj/h": 277.77778}
+    f = {"kw": 1.0, "w": 1e-3, "j/s": 1e-3, "mw": 1e3,
+         "btu/hr": 0.293071e-3, "btu/h": 0.293071e-3,
+         "mmbtu/hr": 293.071, "mmbtu/h": 293.071,
+         "cal/sec": 0.004184, "cal/s": 0.004184,
+         "kcal/s": 4.184, "kcal/sec": 4.184,
+         "kcal/hr": 1.163e-3, "kcal/h": 1.163e-3,
+         "kj/hr": 1.0 / 3600.0, "kj/h": 1.0 / 3600.0,
+         "mj/hr": 1000.0 / 3600.0, "mj/h": 1000.0 / 3600.0,
+         "gj/hr": 1e6 / 3600.0, "gj/h": 1e6 / 3600.0}
     return v * f.get(uu, 1.0)
 
 
@@ -120,20 +126,31 @@ def build_tables_xlsx(job: Path) -> dict:
     notes = json.loads((job / "notes.json").read_text(encoding="utf-8")) if (job / "notes.json").is_file() else []
     boundary = json.loads((job / "boundary.json").read_text(encoding="utf-8")) if (job / "boundary.json").is_file() else {}
 
-    HDR_FILL = PatternFill("solid", fgColor="165DFF")
-    HDR_FONT = Font(name="微软雅黑", size=10, bold=True, color="FFFFFF")
-    BODY_FONT = Font(name="微软雅黑", size=10, color="1D2129")
-    TITLE_FONT = Font(name="微软雅黑", size=14, bold=True, color="1D2129")
-    SUB_FONT = Font(name="微软雅黑", size=10, color="4E5969")
-    BOLD_FONT = Font(name="微软雅黑", size=11, bold=True, color="1D2129")
-    THIN = Side(style="thin", color="D9DEE7")
+    HDR_FILL = PatternFill("solid", fgColor="1B365D")
+    HDR_FONT = Font(name="宋体", size=10, bold=True, color="FFFFFF")
+    BODY_FONT = Font(name="宋体", size=10, color="1A202C")
+    NUM_FONT = Font(name="Times New Roman", size=10, color="1A202C")
+    TOT_FONT_TEXT = Font(name="宋体", size=10, bold=True, color="1B365D")
+    TOT_FONT_NUM = Font(name="Times New Roman", size=10, bold=True, color="1B365D")
+    TITLE_FONT = Font(name="宋体", size=14, bold=True, color="1B365D")
+    SUB_FONT = Font(name="宋体", size=10, color="4A5568")
+    BOLD_FONT = Font(name="宋体", size=11, bold=True, color="1B365D")
+    THIN = Side(style="thin", color="CBD5E1")
     BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
-    ALT_FILL = PatternFill("solid", fgColor="F7F8FA")
-    TOT_FILL = PatternFill("solid", fgColor="E8F0FF")
+    ALT_FILL = PatternFill("solid", fgColor="F8FAFC")
+    TOT_FILL = PatternFill("solid", fgColor="EDF2F7")
 
     wb = Workbook()
 
+    def _is_ascii_val(v):
+        if isinstance(v, (int, float)):
+            return True
+        if isinstance(v, str) and v and all(ord(ch) < 128 for ch in v):
+            return True
+        return False
+
     def style_header(ws, row, ncol):
+        ws.row_dimensions[row].height = 24
         for c in range(1, ncol + 1):
             cell = ws.cell(row=row, column=c)
             cell.fill = HDR_FILL
@@ -152,7 +169,7 @@ def build_tables_xlsx(job: Path) -> dict:
         for i, row in enumerate(rows):
             for j, v in enumerate(row, 1):
                 cell = ws.cell(row=r0 + i, column=j, value=v)
-                cell.font = BODY_FONT
+                cell.font = NUM_FONT if _is_ascii_val(v) else BODY_FONT
                 cell.border = BORDER
                 if j in numfmt and isinstance(v, (int, float)):
                     cell.number_format = numfmt[j]
@@ -161,10 +178,11 @@ def build_tables_xlsx(job: Path) -> dict:
                     cell.alignment = Alignment(horizontal="left" if j == 1 else "right", vertical="center")
                 if i % 2 == 1:
                     cell.fill = ALT_FILL
-            if tot_marker and str(row[0]).strip().upper() == tot_marker:
+            if tot_marker and row and str(row[0]).strip().upper() == tot_marker:
                 for j in range(1, len(headers) + 1):
-                    ws.cell(row=r0 + i, column=j).fill = TOT_FILL
-                    ws.cell(row=r0 + i, column=j).font = Font(name="微软雅黑", size=10, bold=True, color="1D2129")
+                    c_tot = ws.cell(row=r0 + i, column=j)
+                    c_tot.fill = TOT_FILL
+                    c_tot.font = TOT_FONT_NUM if _is_ascii_val(c_tot.value) else TOT_FONT_TEXT
         if widths:
             for j, w in enumerate(widths, 1):
                 ws.column_dimensions[get_column_letter(j)].width = w
@@ -431,15 +449,15 @@ def build_tables_xlsx(job: Path) -> dict:
     for _t in terms0:
         try:
             _q = float(_t.get("duty_kW") or 0.0)
-            _tc = _t.get("process_temperature_C")
+            _tc = _t.get("temperature_C")
             if _tc is None:
-                _tc = _t.get("temperature_C")
+                _tc = _t.get("process_temperature_C")
             _tc = float(_tc)
-            if _q > 0:
+            if abs(_q) > 1e-12 and _tc + 273.15 > 1.0:
                 _tt.append(_tc)
         except Exception:
             continue
-    _tmin = max(min([_t0c + 5.0, 20.0] + ([min(_tt) - 10.0] if _tt else [])), -120.0)
+    _tmin = max(min([_t0c + 5.0, 20.0] + ([min(_tt) - 10.0] if _tt else [])), -220.0)
     _tmax = max([320.0] + ([max(_tt) + 20.0] if _tt else []))
     ws.cell(row=r + 1, column=1, value=f"φ–T 曲线采样点（φ = 1 − T0/T，T0 = {T0k:.2f} K；T 从 {_tmin:.2f} °C 到 {_tmax:.2f} °C，共 201 点）").font = BOLD_FONT
     _curve = []
@@ -460,9 +478,9 @@ def build_tables_xlsx(job: Path) -> dict:
             _e = float(_t.get("exergy_kW") or 0.0)
         except Exception:
             continue
-        _tc = _t.get("process_temperature_C")
+        _tc = _t.get("temperature_C")
         if _tc is None:
-            _tc = _t.get("temperature_C")
+            _tc = _t.get("process_temperature_C")
         try:
             _tc = float(_tc)
         except Exception:
@@ -507,7 +525,7 @@ def build_tables_xlsx(job: Path) -> dict:
     rows_c = [[i + 1, _fnum(x), _fnum(y)] for i, (x, y) in enumerate(pin0.get("cold_composite") or [])]
     r = write_table(ws, r + 2, ["点号", "x = 冷复合曲线累计热量 Q [kW]", "y = 移位温位 T* [°C]"], rows_c,
                     numfmt={2: "#,##0.00", 3: "0.00"}, widths=[8, 30, 24])
-    ws.cell(row=r + 1, column=1, value="总复合曲线 GCC（x = 级联热流 H [kW]，y = 移位温位 T* [°C]；H<0 表示该温区需要热公用工程）").font = BOLD_FONT
+    ws.cell(row=r + 1, column=1, value="总复合曲线 GCC（x = 级联热流 H [kW] ≥ 0，y = 移位温位 T* [°C]；H = 0 处为夹点，顶端为 QH_min，底端为 QC_min）").font = BOLD_FONT
     rows_g = [[i + 1, _fnum(x), _fnum(y)] for i, (x, y) in enumerate(pin0.get("grand_composite") or [])]
     write_table(ws, r + 2, ["点号", "x = 级联热流 H [kW]", "y = 移位温位 T* [°C]"], rows_g,
                 numfmt={2: "#,##0.00", 3: "0.00"}, widths=[8, 30, 24])
@@ -799,8 +817,9 @@ def build_tables_xlsx(job: Path) -> dict:
                   "参考区间低 [%]", "参考区间高 [%]", "是否在区间内"]
             prows = [[p.get("component"), p.get("type"), _fnum(p.get("eta_pct")), _fnum(p.get("benefit_kW")),
                       _fnum(p.get("cost_kW")), p.get("basis") or "",
-                      _fnum(p.get("ref_low_pct")), _fnum(p.get("ref_high_pct")),
-                      ("是" if p.get("in_range") is True else ("否" if p.get("in_range") is False else "—"))]
+                      (None if p.get("no_range") else _fnum(p.get("ref_low_pct"))),
+                      (None if p.get("no_range") else _fnum(p.get("ref_high_pct"))),
+                      ("—" if p.get("no_range") else ("是" if p.get("in_range") is True else ("否" if p.get("in_range") is False else "—")))]
                      for p in pe]
             write_table(ws, rr + 2, ph, prows,
                         numfmt={3: "0.00", 4: "#,##0.00", 5: "#,##0.00", 7: "0.0", 8: "0.0"},

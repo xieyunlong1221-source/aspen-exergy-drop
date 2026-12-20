@@ -56,8 +56,13 @@ def _parse_streams(self):
         elif self.aspen.Tree.FindNode(rf"\Data\Streams\{stream_name}\Input\HEAT") is not None:
             connection_data["kind"] = "heat"
             qcalc, u = _val(rf"\Data\Streams\{stream_name}\Output\QCALC")
-            connection_data["energy_flow"] = (
-                convert_to_SI("energy_flow", abs(qcalc), u) if qcalc is not None else None)
+            if qcalc is not None:
+                try:
+                    connection_data["energy_flow"] = convert_to_SI("energy_flow", abs(qcalc), u)
+                except Exception:
+                    connection_data["energy_flow"] = None
+            else:
+                connection_data["energy_flow"] = None
         else:
             # MATERIAL STREAMS
             def csi(key, path):

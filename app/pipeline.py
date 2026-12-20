@@ -315,11 +315,36 @@ def make_charts(job: Job, ean) -> None:
     try:
         import matplotlib
         matplotlib.use("Agg")
-        # 瀑布图高度随部件数自适应：每个部件一行，行高约 0.34 in（部件少时最小 6 in）
+        import chartstyle as cs
+        cs.apply_style()
+        # 瀑布图高度随部件数自适应：每个部件一行，行高约 0.42 in（部件少时最小 6.2 in）
         _n_comp = len(getattr(ean, "components", {}) or {}) + 3
-        _fig_h = max(6.0, 0.34 * _n_comp + 1.2)
-        fig, _ax = ean.plot_exergy_waterfall(title="Exergy waterfall", figsize=(12.0, _fig_h), show_plot=False)
-        fig.savefig(str(job.dir / "waterfall.png"), dpi=150, bbox_inches="tight")
+        _fig_h = max(6.2, 0.42 * _n_comp + 1.4)
+        fig, _ax = ean.plot_exergy_waterfall(
+            title=r"㶲瀑布图（$E_{\mathrm{F}} \rightarrow E_{\mathrm{D}} \rightarrow E_{\mathrm{P}}$）",
+            figsize=(11.6, _fig_h),
+            show_plot=False,
+        )
+        try:
+            cs.style_axes(_ax, grid_axis="x")
+            _ax.set_title(
+                r"㶲瀑布图（$E_{\mathrm{F}} \rightarrow E_{\mathrm{D}} \rightarrow E_{\mathrm{P}}$）",
+                fontsize=12.0, fontweight="bold", color=cs.PALETTE["ink"], pad=12,
+            )
+            # 适当加宽横轴右缘留白，防止数值标注紧贴/溢出边框
+            xl0, xl1 = _ax.get_xlim()
+            xsp = max(abs(xl1 - xl0), 1.0)
+            if xl1 > xl0:
+                _ax.set_xlim(xl0, xl1 + 0.12 * xsp)
+            for txt in getattr(_ax, "texts", []) or []:
+                try:
+                    cur_fs = txt.get_fontsize() or 9.0
+                    txt.set_fontsize(min(cur_fs, 9.0))
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        fig.savefig(str(job.dir / "waterfall.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
         try:
             import matplotlib.pyplot as plt
             plt.close(fig)
@@ -329,8 +354,17 @@ def make_charts(job: Job, ean) -> None:
         job.note(f"瀑布图生成失败：{e}")
 
     try:
-        ean.plot_sankey(mode=1, title="Exergy Sankey diagram",
-                        output_path=str(job.dir / "sankey.html"))
+        sankey_out = job.dir / "sankey.html"
+        ean.plot_sankey(mode=1, title="㶲流桑基图 · Exergy Sankey Diagram",
+                        output_path=str(sankey_out))
+        try:
+            if sankey_out.is_file():
+                html_txt = sankey_out.read_text(encoding="utf-8", errors="ignore")
+                css = "<style>body,svg text{font-family:'Times New Roman','SimSun','宋体',serif !important;}</style>"
+                if "</head>" in html_txt and css not in html_txt:
+                    sankey_out.write_text(html_txt.replace("</head>", css + "</head>", 1), encoding="utf-8")
+        except Exception:
+            pass
     except Exception as e:
         job.note(f"Sankey 图生成失败：{e}")
 

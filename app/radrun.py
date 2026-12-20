@@ -159,15 +159,26 @@ _H_MOL = {"j/mol": 1.0, "kj/mol": 1000.0, "cal/mol": 4.184, "kcal/mol": 4184.0,
 _S_MOL = {"j/mol-k": 1.0, "j/(mol*k)": 1.0, "cal/mol-k": 4.184, "cal/(mol*k)": 4.184,
           "cal/gmol-k": 4.184, "j/kmol-k": 0.001, "kj/kmol-k": 1.0,
           "btu/lbmol-r": 4.1868}
-_FLOW_MOL = {"kmol/hr": 1.0, "kmol/h": 1.0, "kgmol/hr": 1.0, "mol/hr": 0.001,
-             "kmol/s": 3600.0, "kmol/min": 60.0, "lbmol/hr": 0.45359237,
-             "lbmol/h": 0.45359237}
+_FLOW_MOL = {"kmol/hr": 1.0, "kmol/h": 1.0, "kgmol/hr": 1.0, "kgmol/h": 1.0,
+             "mol/hr": 0.001, "mol/h": 0.001, "gmol/hr": 0.001, "gmol/h": 0.001,
+             "mol/s": 3.6, "mol/sec": 3.6, "gmol/s": 3.6, "gmol/sec": 3.6,
+             "kmol/s": 3600.0, "kmol/sec": 3600.0, "kgmol/s": 3600.0, "kgmol/sec": 3600.0,
+             "kmol/min": 60.0, "lbmol/hr": 0.45359237, "lbmol/h": 0.45359237,
+             "lbmol/s": 1632.93, "lbmol/sec": 1632.93}
 _FLOW_MASS = {"kg/hr": 1.0 / 3600.0, "kg/h": 1.0 / 3600.0, "kg/s": 1.0,
               "lb/hr": 0.45359237 / 3600.0, "lb/s": 0.45359237, "g/s": 0.001,
               "tonne/hr": 1000.0 / 3600.0}
-_POWER = {"cal/sec": 4.184, "cal/s": 4.184, "w": 1.0, "j/s": 1.0, "kw": 1000.0,
-          "mw": 1e6, "btu/hr": 0.293071, "kcal/hr": 1.163, "kcal/s": 4184.0,
-          "kcal/h": 1.163, "gj/hr": 1e9 / 3600.0}
+_POWER = {"cal/sec": 4.184, "cal/s": 4.184, "w": 1.0, "j/s": 1.0, "j/sec": 1.0,
+          "kw": 1000.0, "kj/s": 1000.0, "kj/sec": 1000.0,
+          "mw": 1e6, "mj/s": 1e6, "mj/sec": 1e6,
+          "btu/hr": 0.293071, "btu/h": 0.293071,
+          "mmbtu/hr": 293071.0, "mmbtu/h": 293071.0,
+          "kcal/hr": 1.163, "kcal/h": 1.163, "kcal/s": 4184.0, "kcal/sec": 4184.0,
+          "gcal/hr": 4.184e9 / 3600.0, "gcal/h": 4.184e9 / 3600.0,
+          "mmkcal/hr": 4.184e9 / 3600.0, "mmkcal/h": 4.184e9 / 3600.0,
+          "kj/hr": 1000.0 / 3600.0, "kj/h": 1000.0 / 3600.0,
+          "mj/hr": 1e6 / 3600.0, "mj/h": 1e6 / 3600.0,
+          "gj/hr": 1e9 / 3600.0, "gj/h": 1e9 / 3600.0}
 
 
 def _fac(table, unit, default=1.0):
@@ -175,7 +186,11 @@ def _fac(table, unit, default=1.0):
 
 
 def _comp_mw_kg_kmol(comps, tree=None):
-    """组分分子量（kg/kmol）：thermo 按名称 → Aspen DBNAME/ANAME → blackbox 别名表/式量解析；取不到返回 None。"""
+    """组分分子量（kg/kmol）：分两阶段查找——
+    1) 高置信数据库/别名表：依次对 ANAME / DBNAME / 去连字符 DBNAME / cid 查 blackbox._MW_KG_MOL 与
+       blackbox._thermo_atoms_mw（内置防 PB/SN/SI 误判保护，缺 blackbox 时才回退裸 thermo）；
+    2) 化学式解析兜底：仅对 ANAME（Aspen 化学式字段）和 cid 跑 blackbox._formula_mass，
+       绝不对英文数据库名 DBNAME（如 NONANE/NEON/SILICON）跑式量拆解，避免误把英文单词拼成元素。"""
     out = {}
     Chemical = None
     try:
@@ -189,42 +204,57 @@ def _comp_mw_kg_kmol(comps, tree=None):
         blackbox = None
     for c in comps:
         v = None
-        cands = [str(c)]
+        aname = None
+        dbn = None
         if tree is not None:
-            for tag in ("DBNAME", "ANAME"):
-                try:
-                    s = _gstr(tree, rf"\Data\Components\Specifications\Input\{tag}\{c}")
-                    if s and str(s) not in cands:
-                        cands.append(str(s))
-                except Exception:
-                    pass
-        for nm in cands:
-            if v is not None:
-                break
-            if Chemical is not None:
-                try:
-                    v = float(Chemical(nm).MW)  # thermo 的 MW 为 g/mol，数值即 kg/kmol
-                    break
-                except Exception:
-                    v = None
+            try:
+                aname = _gstr(tree, rf"\Data\Components\Specifications\Input\ANAME\{c}")
+            except Exception:
+                aname = None
+            try:
+                dbn = _gstr(tree, rf"\Data\Components\Specifications\Input\DBNAME\{c}")
+            except Exception:
+                dbn = None
+        cs = str(c)
+        db_cands = []
+        for s in (aname, dbn, (dbn.replace("-", " ") if dbn and "-" in dbn else None), cs):
+            if s and str(s) not in db_cands:
+                db_cands.append(str(s))
+        # Pass 1: 别名表 + thermo（带全大写单质保护）
+        for nm in db_cands:
             if blackbox is not None:
                 try:
                     w = blackbox._MW_KG_MOL.get(blackbox._norm_key(nm))
-                    if w:
+                    if w and w > 0:
                         v = float(w) * 1000.0
                         break
                 except Exception:
                     pass
                 try:
                     _at, _mw = blackbox._thermo_atoms_mw(nm)
-                    if _mw:
+                    if _mw and _mw > 0:
                         v = float(_mw) * 1000.0
                         break
                 except Exception:
                     pass
+            elif Chemical is not None:
+                try:
+                    _w = float(Chemical(nm).MW)  # thermo 的 MW 为 g/mol，数值即 kg/kmol
+                    if _w > 0:
+                        v = _w
+                        break
+                except Exception:
+                    v = None
+        # Pass 2: 化学式解析兜底（仅 ANAME / cid，不解析英文 DBNAME）
+        if v is None and blackbox is not None:
+            f_cands = []
+            for s in (aname, cs):
+                if s and str(s) not in f_cands:
+                    f_cands.append(str(s))
+            for nm in f_cands:
                 try:
                     _fm = blackbox._formula_mass(nm)
-                    if _fm:
+                    if _fm and _fm > 0:
                         v = float(_fm) * 1000.0
                         break
                 except Exception:
@@ -574,8 +604,8 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
             "stage": i,
             "T_C": round(_temp_to(Traw_i, tU, "C"), 2),
             "P_bar": round(_press_to(_row(i, "B_PRES"), pU, "bar"), 4) if _row(i, "B_PRES") is not None else None,
-            "L_kmolh": round(_row(i, "LIQ_FLOW") or 0.0, 2),
-            "V_kmolh": round(_row(i, "VAP_FLOW") or 0.0, 2),
+            "L_kmolh": round((_row(i, "LIQ_FLOW") or 0.0) * _fac(_FLOW_MOL, fU), 2),
+            "V_kmolh": round((_row(i, "VAP_FLOW") or 0.0) * _fac(_FLOW_MOL, fvU), 2),
             "Q_kW": round(Q_W / 1000.0, 2),
             "Sgen_W_K": round(S_gen, 2),
             "E_D_kW": round(E_D, 2),

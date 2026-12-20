@@ -14,6 +14,7 @@ import csv
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,12 +28,25 @@ APP = Path(__file__).resolve().parent
 if str(APP) not in sys.path:
     sys.path.insert(0, str(APP))
 
-ACCENT = "165DFF"
-ACCENT_WEAK = "E8F0FF"
-MUTED = "4E5969"
-FAINT = "86909C"
-AMBER_WEAK = "FFF7E6"
-AMBER_INK = "874D00"
+# 学术论文统一配色（深海蓝 / 墨黑 / 淡冷灰，与 chartstyle.py 保持一致）
+ACCENT = "1B365D"
+ACCENT_MID = "2B5B84"
+ACCENT_WEAK = "EDF2F7"
+ZEBRA = "F8FAFC"
+BORDER_LIGHT = "CBD5E1"
+BORDER_ROW = "E2E8F0"
+INK = "1A202C"
+MUTED = "4A5568"
+FAINT = "718096"
+AMBER_WEAK = "FFFBEB"
+AMBER_INK = "8A4B08"
+AMBER_BAR = "D97706"
+BLUE_WEAK = "EFF6FF"
+BLUE_INK = "1E3A5F"
+RED_INK = "B91C1C"
+
+FONT_EAST = "宋体"
+FONT_LATIN = "Times New Roman"
 
 
 # --------------------------------------------------------------------------- #
@@ -152,15 +166,15 @@ def load_job_data(job: Path) -> dict:
 # 图表
 # --------------------------------------------------------------------------- #
 def _mpl_png_ed_chart(data: dict):
-    """部件 E_D 横向条形图（BytesIO PNG）；失败返回 None。"""
+    """部件 E_D 横向条形图（BytesIO PNG，中文宋体 + 英文新罗马 + 防截断留白）；失败返回 None。"""
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib import rcParams
+        import chartstyle as cs
 
-        rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-        rcParams["axes.unicode_minus"] = False
+        cs.apply_style(rcParams)
 
         rows = []
         for r in data["components"]:
@@ -179,30 +193,40 @@ def _mpl_png_ed_chart(data: dict):
             rows = top
         names = [n for n, _ in rows]
         vals = [v for _, v in rows]
+        pos_sum = sum(v for v in vals if v > 0)
         n = len(rows)
-        fig_h = max(2.2, 0.42 * n + 1.15)
-        fig, ax = plt.subplots(figsize=(7.6, fig_h), dpi=170)
+        fig_h = max(2.8, 0.48 * n + 1.35)
+        fig, ax = plt.subplots(figsize=(8.2, fig_h), dpi=cs.DEFAULT_DPI)
         y = list(range(n))
-        colors = [ACCENT if v >= 0 else "FF7D00" for v in vals]
-        bars = ax.barh(y, vals, color=["#" + c for c in colors], height=0.62)
+        colors = [cs.PALETTE["navy"] if v >= 0 else cs.PALETTE["amber"] for v in vals]
+        ax.barh(y, vals, color=colors, height=0.60, edgecolor="white", linewidth=0.6, zorder=3)
+        ax.axvline(0.0, color=cs.PALETTE["spine"], lw=0.85, zorder=2)
         ax.set_yticks(y)
-        ax.set_yticklabels(names, fontsize=8.5, color="#" + MUTED)
+        ax.set_yticklabels(names, fontsize=9.0, color=cs.PALETTE["ink"])
         ax.invert_yaxis()
-        vmax = max(abs(v) for v in vals) if vals else 1.0
-        off = 0.012 * (vmax if vmax else 1.0)
+
+        xmin = min(0.0, min(vals))
+        xmax = max(0.0, max(vals))
+        vmax = max(abs(xmin), abs(xmax), 1.0)
+        off = 0.018 * vmax
         for i, v in enumerate(vals):
-            ax.text(v + (off if v >= 0 else -off), i, f"{v:,.1f}", va="center",
-                    ha="left" if v >= 0 else "right", fontsize=7.5, color="#1d2129")
-        ax.set_xlim(min(0.0, min(vals)) - 0.16 * vmax, max(0.0, max(vals)) + 0.18 * vmax)
-        ax.set_xlabel("E_D [kW]", fontsize=9, color="#" + MUTED)
-        ax.set_title("各部件㶲损 E_D [kW]", fontsize=11, color="#1d2129")
-        ax.grid(axis="x", ls=":", alpha=0.5)
-        for s in ("top", "right"):
-            ax.spines[s].set_visible(False)
-        ax.tick_params(labelsize=8)
+            if v > 0 and pos_sum > 1e-9:
+                lbl = f"{v:,.1f} kW（{v / pos_sum * 100.0:.1f}%）"
+            else:
+                lbl = f"{v:,.1f} kW"
+            ax.text(v + (off if v >= 0 else -off), i, lbl, va="center",
+                    ha="left" if v >= 0 else "right", fontsize=8.3, color=cs.PALETTE["ink"], zorder=5)
+
+        left_pad = 0.28 * vmax if xmin < 0 else 0.03 * vmax
+        right_pad = 0.36 * vmax
+        ax.set_xlim(xmin - left_pad, xmax + right_pad)
+        ax.set_ylim(n - 0.35, -0.65)
+        ax.set_xlabel(r"部件㶲损 $E_{\mathrm{D}}$ [kW]", fontsize=9.8, color=cs.PALETTE["label"], labelpad=6)
+        ax.set_title(r"各部件㶲损 $E_{\mathrm{D}}$ 排序", fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=10)
+        cs.style_axes(ax, grid_axis="x")
         fig.tight_layout()
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", bbox_inches="tight", facecolor="white")
+        fig.savefig(buf, format="png", dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
         plt.close(fig)
         buf.seek(0)
         return buf
@@ -217,9 +241,9 @@ def _mpl_png_share(data: dict):
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib import rcParams
+        import chartstyle as cs
 
-        rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-        rcParams["axes.unicode_minus"] = False
+        cs.apply_style(rcParams)
         rows = []
         for r in data["components"]:
             v = _fnum(r.get("E_D [kW]"))
@@ -233,18 +257,24 @@ def _mpl_png_share(data: dict):
             top.append(("其他", sum(v for _, v in rows[8:])))
             rows = top
         total = sum(v for _, v in rows)
-        names = [f"{n}  {v:,.1f} kW（{v / total * 100:.1f}%）" for n, v in rows]
+        names = [f"{n}：{v:,.1f} kW（{v / total * 100:.1f}%）" for n, v in rows]
         vals = [v for _, v in rows]
-        colors = ["#165DFF", "#3C7EFF", "#5B8FF9", "#7BA7FF", "#94B8FF", "#A8C5FF", "#C2D6FF", "#D6E4FF", "#B8C4D9"]
-        fig, ax = plt.subplots(figsize=(7.4, 4.3), dpi=170)
-        wedges, _ = ax.pie(vals, colors=colors[:len(vals)], startangle=90, counterclock=False,
-                           wedgeprops=dict(width=0.42, edgecolor="white", linewidth=1.2))
-        ax.text(0, 0.06, f"ΣE_D\n{total:,.1f} kW", ha="center", va="center", fontsize=11, color="#1d2129")
-        ax.legend(wedges, names, loc="center left", bbox_to_anchor=(1.0, 0.5), frameon=False, fontsize=8.5)
-        ax.set_title("各部件㶲损 E_D 占比", fontsize=11.5, color="#1d2129", pad=8)
+        colors = cs.DONUT_COLORS
+        fig, ax = plt.subplots(figsize=(8.4, 4.6), dpi=cs.DEFAULT_DPI)
+        wedges, _ = ax.pie(
+            vals, colors=colors[:len(vals)], startangle=90, counterclock=False,
+            wedgeprops=dict(width=0.40, edgecolor="white", linewidth=1.4),
+        )
+        ax.text(0, 0.02, f"$\\Sigma E_{{\\mathrm{{D}}}}$\n{total:,.1f} kW",
+                ha="center", va="center", fontsize=11.0, fontweight="bold",
+                color=cs.PALETTE["ink"], linespacing=1.35)
+        ax.legend(wedges, names, loc="center left", bbox_to_anchor=(1.02, 0.5),
+                  frameon=False, fontsize=8.8, labelspacing=0.65)
+        ax.set_title(r"各部件㶲损 $E_{\mathrm{D}}$ 占比（仅统计正㶲损）",
+                     fontsize=11.4, fontweight="bold", color=cs.PALETTE["ink"], pad=10)
         fig.tight_layout()
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", bbox_inches="tight", facecolor="white")
+        fig.savefig(buf, format="png", dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
         plt.close(fig)
         buf.seek(0)
         return buf
@@ -481,48 +511,127 @@ def ai_analyze(data: dict, url: str, key: str, model: str, effort: str = "") -> 
 
 
 # --------------------------------------------------------------------------- #
-# Word 文档工具
+# Word 文档工具（中文宋体 + 英文/数字 Times New Roman + 原生上下角标 + 学术三线表）
 # --------------------------------------------------------------------------- #
+_PPR_ORDER = [
+    "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl",
+    "numPr", "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens",
+    "kinsoku", "wordWrap", "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN",
+    "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind", "contextualSpacing",
+    "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
+    "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange",
+]
+_TBLPR_ORDER = [
+    "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize",
+    "tblStyleColBandSize", "tblW", "jc", "tblCellSpacing", "tblInd", "tblBorders",
+    "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription",
+]
+_TCPR_ORDER = [
+    "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd",
+    "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark",
+]
+_TRPR_ORDER = [
+    "cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter",
+    "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden",
+]
+
+
+def _insert_ooxml(parent, child, order_list):
+    """按 OOXML 规范顺序插入子元素（如已存在同名标签则先替换），避免 Word 打开告警。"""
+    from docx.oxml.ns import qn
+
+    tag = child.tag
+    for old in list(parent.findall(tag)):
+        parent.remove(old)
+    local = tag.split("}")[-1]
+    target_idx = order_list.index(local) if local in order_list else len(order_list)
+    for i, el in enumerate(list(parent)):
+        el_local = el.tag.split("}")[-1]
+        el_idx = order_list.index(el_local) if el_local in order_list else len(order_list)
+        if el_idx > target_idx:
+            parent.insert(i, child)
+            return child
+    parent.append(child)
+    return child
+
+
+def _set_rfonts(rPr, east=FONT_EAST, latin=FONT_LATIN):
+    """强制设置中文字体（宋体）与西文字体（Times New Roman），并清除主题覆盖属性。"""
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    rf = rPr.find(qn("w:rFonts"))
+    if rf is None:
+        rf = OxmlElement("w:rFonts")
+        # rFonts 在 rPr 中位于 rStyle 之后、其余格式之前
+        idx = 1 if (len(rPr) > 0 and rPr[0].tag == qn("w:rStyle")) else 0
+        rPr.insert(idx, rf)
+    rf.set(qn("w:eastAsia"), east)
+    rf.set(qn("w:ascii"), latin)
+    rf.set(qn("w:hAnsi"), latin)
+    rf.set(qn("w:cs"), latin)
+    for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+        if qn(attr) in rf.attrib:
+            del rf.attrib[qn(attr)]
+
+
 def _docx():
     from docx import Document
-    from docx.shared import Pt
+    from docx.shared import Pt, Cm
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
     doc = Document()
     sec = doc.sections[0]
-    sec.top_margin = Pt(60)
-    sec.bottom_margin = Pt(54)
-    sec.left_margin = Pt(60)
-    sec.right_margin = Pt(60)
-    st = doc.styles["Normal"]
-    st.font.name = "Calibri"
-    st.font.size = Pt(10.5)
-    rPr = st.element.get_or_add_rPr()
-    rf = rPr.find(qn("w:rFonts"))
-    if rf is None:
-        rf = OxmlElement("w:rFonts")
-        rPr.append(rf)
-    rf.set(qn("w:eastAsia"), "宋体")
-    rf.set(qn("w:ascii"), "Calibri")
-    rf.set(qn("w:hAnsi"), "Calibri")
+    # 标准 A4 纸张（21.0 cm × 29.7 cm），版心宽 16.6 cm
+    sec.page_width = Cm(21.0)
+    sec.page_height = Cm(29.7)
+    sec.top_margin = Cm(2.35)
+    sec.bottom_margin = Cm(2.15)
+    sec.left_margin = Cm(2.2)
+    sec.right_margin = Cm(2.2)
+    sec.header_distance = Cm(1.25)
+    sec.footer_distance = Cm(1.25)
+    sec.different_first_page_header_footer = True
+
+    # 文档全局默认字体（docDefaults）
+    try:
+        styles_el = doc.styles.element
+        dd = styles_el.find(qn("w:docDefaults"))
+        if dd is None:
+            dd = OxmlElement("w:docDefaults")
+            styles_el.insert(0, dd)
+        rPrDef = dd.find(qn("w:rPrDefault"))
+        if rPrDef is None:
+            rPrDef = OxmlElement("w:rPrDefault")
+            dd.insert(0, rPrDef)
+        rPr0 = rPrDef.find(qn("w:rPr"))
+        if rPr0 is None:
+            rPr0 = OxmlElement("w:rPr")
+            rPrDef.append(rPr0)
+        _set_rfonts(rPr0, FONT_EAST, FONT_LATIN)
+    except Exception:
+        pass
+
+    # 统一设置主要样式为中文宋体 + 英文 Times New Roman
+    for sname in ("Normal", "Heading 1", "Heading 2", "Heading 3", "List Bullet", "List Number"):
+        try:
+            st = doc.styles[sname]
+            st.font.name = FONT_LATIN
+            if sname == "Normal":
+                st.font.size = Pt(10.5)
+            _set_rfonts(st.element.get_or_add_rPr(), FONT_EAST, FONT_LATIN)
+        except Exception:
+            pass
     return doc
 
 
-def _font(run, size=None, bold=None, color=None, east="宋体", latin="Calibri", italic=None):
+def _font(run, size=None, bold=None, color=None, east=FONT_EAST, latin=FONT_LATIN,
+          italic=None, script=None):
     from docx.shared import Pt, RGBColor
-    from docx.oxml.ns import qn
-    from docx.oxml import OxmlElement
 
     run.font.name = latin
-    rPr = run._element.get_or_add_rPr()
-    rf = rPr.find(qn("w:rFonts"))
-    if rf is None:
-        rf = OxmlElement("w:rFonts")
-        rPr.append(rf)
-    rf.set(qn("w:eastAsia"), east)
-    rf.set(qn("w:ascii"), latin)
-    rf.set(qn("w:hAnsi"), latin)
+    _set_rfonts(run._element.get_or_add_rPr(), east=east, latin=latin)
     if size is not None:
         run.font.size = Pt(size)
     if bold is not None:
@@ -531,7 +640,136 @@ def _font(run, size=None, bold=None, color=None, east="宋体", latin="Calibri",
         run.italic = italic
     if color:
         run.font.color.rgb = RGBColor.from_string(color)
+    if script == "sub":
+        run.font.subscript = True
+    elif script == "sup":
+        run.font.superscript = True
     return run
+
+
+# ---- 科学符号与上下角标解析引擎 ----
+_UNI_SUB_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉ₓ", "0123456789x")
+_UNI_SUP_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+
+_CHEM_SPLIT = {
+    "CO2e": [("CO", None), ("2", "sub"), ("e", None)],
+    "kgCO2e": [("kgCO", None), ("2", "sub"), ("e", None)],
+    "tCO2e": [("tCO", None), ("2", "sub"), ("e", None)],
+    "CO2": [("CO", None), ("2", "sub")],
+    "H2O": [("H", None), ("2", "sub"), ("O", None)],
+    "CH4": [("CH", None), ("4", "sub")],
+    "NH3": [("NH", None), ("3", "sub")],
+    "SO2": [("SO", None), ("2", "sub")],
+    "SO3": [("SO", None), ("3", "sub")],
+    "NO2": [("NO", None), ("2", "sub")],
+    "N2O": [("N", None), ("2", "sub"), ("O", None)],
+    "H2S": [("H", None), ("2", "sub"), ("S", None)],
+    "H2SO4": [("H", None), ("2", "sub"), ("SO", None), ("4", "sub")],
+    "HNO3": [("HNO", None), ("3", "sub")],
+    "Ca(OH)2": [("Ca(OH)", None), ("2", "sub")],
+    "NOx": [("NO", None), ("x", "sub")],
+    "SOx": [("SO", None), ("x", "sub")],
+}
+
+_RICH_RE = re.compile(
+    r"(?P<adv>(?<![A-Za-z0-9_])E_D\^(?:MEX|EN,AV|EN,UN|EX,AV|EX,UN|UN|AV|EN|EX)(?![A-Za-z0-9_]))"
+    r"|(?P<ed_sub>(?<![A-Za-z0-9_])E_[FPDL],(?:stage|tot|sys|chain|i|k)(?![A-Za-z0-9_]))"
+    r"|(?P<sgen_sub>(?<![A-Za-z0-9_])S_gen,(?:tot|sys|i|k)(?![A-Za-z0-9_]))"
+    r"|(?P<qmin>(?<![A-Za-z0-9_])Q_?[HC][,_]min(?![A-Za-z0-9_]))"
+    r"|(?P<dtmin>ΔT_?min(?![A-Za-z0-9_]))"
+    r"|(?P<esup>(?<![A-Za-z0-9_])[eE]\^(?:PH|CH|KN|PT|T|M)(?![A-Za-z0-9_]))"
+    r"|(?P<star>(?<![A-Za-z0-9_])[Ty]\*(?![A-Za-z0-9_]))"
+    r"|(?P<pow10>(?<![A-Za-z0-9_])10\^[+-]?\d+(?![A-Za-z0-9_]))"
+    r"|(?P<upow>(?<![A-Za-z0-9_])(?:m|cm|mm|km|s|h|hr|K|mol|kg)\^[+-]?\d+(?![A-Za-z0-9_]))"
+    r"|(?P<t0>(?<![A-Za-z0-9_])[TpP]_?0(?![A-Za-z0-9_]))"
+    r"|(?P<tst>(?<![A-Za-z0-9_])T[st](?![A-Za-z0-9_]))"
+    r"|(?P<subvar>(?<![A-Za-z0-9_])(?:ΔE|ΔG|ΔH|ΔS|ΔT|[ECcBQWTSZNPpbehsηεφ])_"
+    r"(?:F|P|D|L|Q|in|out|net|tot|sys|th|PH|CH|T|M|gen|reb|cond|proc|fuel|boiler|need|ret|em|stage|mol|chain|lm|is|ex|max|min|k|i|e|f|s|t|p|v|m|物流)(?![A-Za-z0-9_]))"
+    r"|(?P<chem>(?<![A-Za-z0-9_])(?:kgCO2e|tCO2e|CO2e|H2SO4|Ca\(OH\)2|HNO3|CO2|H2O|CH4|NH3|SO2|SO3|NO2|N2O|H2S|NOx|SOx)(?![A-Za-z0-9_]))"
+    r"|(?P<usub>[₀₁₂₃₄₅₆₇₈₉ₓ]+)"
+    r"|(?P<usup>[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+)"
+)
+
+
+def _parse_rich_tokens(text: str):
+    """将热力学符号、化学式、单位指数与 Unicode 上下标解析为 [(片段, None|'sub'|'sup'), ...]。"""
+    s = "" if text is None else str(text)
+    if not s:
+        return []
+    tokens = []
+    pos = 0
+    for m in _RICH_RE.finditer(s):
+        if m.start() > pos:
+            tokens.append((s[pos:m.start()], None))
+        kind = m.lastgroup
+        val = m.group(0)
+        if kind == "adv":
+            sup = val.split("^", 1)[1]
+            tokens.extend([("E", None), ("D", "sub"), (sup, "sup")])
+        elif kind == "ed_sub":
+            tokens.extend([("E", None), (val[2:], "sub")])
+        elif kind == "sgen_sub":
+            tokens.extend([("S", None), (val[2:], "sub")])
+        elif kind == "qmin":
+            hc = "H" if "H" in val else "C"
+            tokens.extend([("Q", None), (f"{hc},min", "sub")])
+        elif kind == "dtmin":
+            tokens.extend([("ΔT", None), ("min", "sub")])
+        elif kind == "esup":
+            base, sup = val.split("^", 1)
+            tokens.extend([(base, None), (sup, "sup")])
+        elif kind == "star":
+            tokens.extend([(val[0], None), ("*", "sup")])
+        elif kind == "pow10":
+            base, exp = val.split("^", 1)
+            tokens.extend([(base, None), (exp, "sup")])
+        elif kind == "upow":
+            unit, exp = val.split("^", 1)
+            tokens.extend([(unit, None), (exp, "sup")])
+        elif kind == "t0":
+            tokens.extend([(val[0], None), ("0", "sub")])
+        elif kind == "tst":
+            tokens.extend([("T", None), (val[1], "sub")])
+        elif kind == "subvar":
+            base, sub = val.split("_", 1)
+            tokens.extend([(base, None), (sub, "sub")])
+        elif kind == "chem":
+            tokens.extend(_CHEM_SPLIT.get(val, [(val, None)]))
+        elif kind == "usub":
+            tokens.append((val.translate(_UNI_SUB_MAP), "sub"))
+        elif kind == "usup":
+            tokens.append((val.translate(_UNI_SUP_MAP), "sup"))
+        else:
+            tokens.append((val, None))
+        pos = m.end()
+    if pos < len(s):
+        tokens.append((s[pos:], None))
+    # 合并相邻同类普通片段，减少多余 XML run 数量
+    merged = []
+    for seg, sc in tokens:
+        if not seg:
+            continue
+        if merged and merged[-1][1] == sc:
+            merged[-1] = (merged[-1][0] + seg, sc)
+        else:
+            merged.append((seg, sc))
+    return merged
+
+
+def _add_rich_runs(p, text, size=None, bold=None, color=None, east=FONT_EAST,
+                   latin=FONT_LATIN, italic=None, rich=True):
+    """向段落写入带原生上下角标与中英文字体分离的 runs。"""
+    s = "" if text is None else str(text)
+    if not s:
+        return []
+    tokens = _parse_rich_tokens(s) if rich else [(s, None)]
+    runs = []
+    for seg, sc in tokens:
+        r = p.add_run(seg)
+        _font(r, size=size, bold=bold, color=color, east=east, latin=latin,
+              italic=italic, script=sc)
+        runs.append(r)
+    return runs
 
 
 def _shade_cell(cell, fill):
@@ -543,7 +781,7 @@ def _shade_cell(cell, fill):
     shd.set(qn("w:val"), "clear")
     shd.set(qn("w:color"), "auto")
     shd.set(qn("w:fill"), fill)
-    tcPr.append(shd)
+    _insert_ooxml(tcPr, shd, _TCPR_ORDER)
 
 
 def _shade_par(par, fill):
@@ -555,26 +793,112 @@ def _shade_par(par, fill):
     shd.set(qn("w:val"), "clear")
     shd.set(qn("w:color"), "auto")
     shd.set(qn("w:fill"), fill)
-    pPr.append(shd)
+    _insert_ooxml(pPr, shd, _PPR_ORDER)
+
+
+def _set_par_borders(par, top=None, bottom=None, left=None, right=None):
+    """设置段落边框：每项为 (val, sz_eighths_pt, color, space_pt)。"""
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    pPr = par._p.get_or_add_pPr()
+    pBdr = OxmlElement("w:pBdr")
+    for side, spec in (("top", top), ("left", left), ("bottom", bottom), ("right", right)):
+        if not spec:
+            continue
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:val"), str(spec[0]))
+        el.set(qn("w:sz"), str(spec[1]))
+        el.set(qn("w:space"), str(spec[3] if len(spec) > 3 else 4))
+        el.set(qn("w:color"), str(spec[2]))
+        pBdr.append(el)
+    _insert_ooxml(pPr, pBdr, _PPR_ORDER)
+
+
+def _set_cell_borders(cell, top=None, bottom=None, left=None, right=None):
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcBdr = OxmlElement("w:tcBorders")
+    for side, spec in (("top", top), ("left", left), ("bottom", bottom), ("right", right)):
+        if not spec:
+            continue
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:val"), str(spec[0]))
+        if spec[0] != "none":
+            el.set(qn("w:sz"), str(spec[1]))
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), str(spec[2]))
+        tcBdr.append(el)
+    _insert_ooxml(tcPr, tcBdr, _TCPR_ORDER)
+
+
+def _set_table_threeline(tbl, top_sz=12, bottom_sz=12, inside_h_color=BORDER_ROW):
+    """设置学术三线表样式：顶/底粗深蓝线，表内无竖线、仅淡灰横向引导线，适当单元格留白。"""
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+
+    tblPr = tbl._tbl.tblPr
+    bdr = OxmlElement("w:tblBorders")
+    specs = [
+        ("top", "single", top_sz, ACCENT),
+        ("bottom", "single", bottom_sz, ACCENT),
+        ("left", "none", 0, "auto"),
+        ("right", "none", 0, "auto"),
+        ("insideV", "none", 0, "auto"),
+        ("insideH", "single" if inside_h_color else "none", 4, inside_h_color or "auto"),
+    ]
+    for side, val, sz, col in specs:
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:val"), val)
+        if val != "none":
+            el.set(qn("w:sz"), str(sz))
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), col)
+        bdr.append(el)
+    _insert_ooxml(tblPr, bdr, _TBLPR_ORDER)
+
+    # 单元格统一内边距（上下 65 dxa ≈ 3.25 pt，左右 95 dxa ≈ 4.75 pt）
+    mar = OxmlElement("w:tblCellMar")
+    for side, w in (("top", 65), ("left", 95), ("bottom", 65), ("right", 95)):
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:w"), str(w))
+        el.set(qn("w:type"), "dxa")
+        mar.append(el)
+    _insert_ooxml(tblPr, mar, _TBLPR_ORDER)
+
+
+def _set_row_props(row, is_header=False, cant_split=True):
+    from docx.oxml import OxmlElement
+
+    trPr = row._tr.get_or_add_trPr()
+    if cant_split:
+        _insert_ooxml(trPr, OxmlElement("w:cantSplit"), _TRPR_ORDER)
+    if is_header:
+        _insert_ooxml(trPr, OxmlElement("w:tblHeader"), _TRPR_ORDER)
 
 
 def _heading(doc, text, level=1):
     from docx.shared import Pt
+
     p = doc.add_heading(level=level)
-    r = p.add_run(text)
+    p.paragraph_format.keep_with_next = True
     if level == 1:
-        _font(r, 15, True, "1D2129", east="微软雅黑", latin="Calibri")
+        _add_rich_runs(p, text, size=14, bold=True, color=ACCENT)
         p.paragraph_format.space_before = Pt(14)
         p.paragraph_format.space_after = Pt(6)
+        _set_par_borders(p, bottom=("single", 6, BORDER_LIGHT, 4))
     else:
-        _font(r, 12, True, "1D2129", east="微软雅黑", latin="Calibri")
-        p.paragraph_format.space_before = Pt(8)
-        p.paragraph_format.space_after = Pt(3)
+        _add_rich_runs(p, text, size=11.5, bold=True, color=ACCENT_MID)
+        p.paragraph_format.space_before = Pt(9)
+        p.paragraph_format.space_after = Pt(4)
     return p
 
 
-def _para(doc, text="", size=10.5, bold=False, color=None, align=None,
-          east="宋体", space_after=3, italic=False):
+def _para(doc, text="", size=10.5, bold=False, color=INK, align=None,
+          east=FONT_EAST, latin=FONT_LATIN, space_before=0, space_after=4,
+          italic=False, line_spacing=1.3, keep_with_next=False, rich=True):
     from docx.shared import Pt
     from docx.enum.text import WD_ALIGN_PARAGRAPH
 
@@ -583,83 +907,200 @@ def _para(doc, text="", size=10.5, bold=False, color=None, align=None,
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     elif align == "right":
         p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    elif align == "justify":
+        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    if space_before:
+        p.paragraph_format.space_before = Pt(space_before)
     p.paragraph_format.space_after = Pt(space_after)
-    p.paragraph_format.line_spacing = 1.25
+    p.paragraph_format.line_spacing = line_spacing
+    if keep_with_next:
+        p.paragraph_format.keep_with_next = True
     if text:
-        r = p.add_run(text)
-        _font(r, size, bold, color, east=east, italic=italic)
+        _add_rich_runs(p, text, size=size, bold=bold, color=color,
+                       east=east, latin=latin, italic=italic, rich=rich)
     return p
 
 
-def _bullet(doc, text, size=10, color=None, style="List Bullet", bold_prefix=None):
+def _bullet(doc, text, size=10, color=INK, style="List Bullet", bold_prefix=None,
+            prefix_color=None, rich=True):
     from docx.shared import Pt
+
     p = doc.add_paragraph(style=style)
-    p.paragraph_format.space_after = Pt(2)
-    p.paragraph_format.line_spacing = 1.2
-    if bold_prefix:
-        r0 = p.add_run(bold_prefix)
-        _font(r0, size, True, color)
-    r = p.add_run(text)
-    _font(r, size, False, color)
-    return p
-
-
-def _callout(doc, title, text, fill=AMBER_WEAK, ink=AMBER_INK):
-    from docx.shared import Pt
-    p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(6)
+    p.paragraph_format.space_after = Pt(2.5)
     p.paragraph_format.line_spacing = 1.25
-    _shade_par(p, fill)
-    r = p.add_run(title + "　")
-    _font(r, 10, True, ink, east="微软雅黑")
-    r2 = p.add_run(text)
-    _font(r2, 9.5, False, ink)
+    if bold_prefix:
+        _add_rich_runs(p, bold_prefix, size=size, bold=True, color=prefix_color or color, rich=rich)
+    _add_rich_runs(p, text, size=size, bold=False, color=color, rich=rich)
     return p
 
 
-def _table(doc, headers, rows, widths=None, font_size=8.8, align_right_from=1,
-           bold_last=False, header_fill=ACCENT, header_color="FFFFFF", zebra=True):
+def _callout(doc, title, text, fill=AMBER_WEAK, ink=AMBER_INK, bar=AMBER_BAR):
+    from docx.shared import Pt, Cm
+
+    p = doc.add_paragraph()
+    p.paragraph_format.left_indent = Cm(0.15)
+    p.paragraph_format.right_indent = Cm(0.15)
+    p.paragraph_format.space_before = Pt(4)
+    p.paragraph_format.space_after = Pt(6)
+    p.paragraph_format.line_spacing = 1.28
+    _shade_par(p, fill)
+    _set_par_borders(p, left=("single", 24, bar, 8),
+                     top=("single", 4, fill, 4), bottom=("single", 4, fill, 4), right=("single", 4, fill, 6))
+    _add_rich_runs(p, title + "　", size=9.8, bold=True, color=ink, rich=True)
+    _add_rich_runs(p, text, size=9.3, bold=False, color=ink, rich=True)
+    return p
+
+
+def _kpi_cards(doc, items):
+    """5 列学术卡片式 KPI 概览条：顶部深蓝粗线、浅冷灰卡片底纹、白色间距分隔。"""
     from docx.shared import Pt, Cm
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
 
-    ncol = len(headers)
-    t = doc.add_table(rows=1 + len(rows), cols=ncol)
-    t.style = "Table Grid"
+    n = len(items)
+    t = doc.add_table(rows=2, cols=n)
     t.alignment = WD_TABLE_ALIGNMENT.CENTER
     t.autofit = False
 
-    def put(cell, text, bold=False, color=None, right=False, size=font_size):
+    tblPr = t._tbl.tblPr
+    bdr = OxmlElement("w:tblBorders")
+    for side, val, sz, col in (
+        ("top", "single", 14, ACCENT),
+        ("bottom", "single", 6, BORDER_LIGHT),
+        ("left", "none", 0, "auto"),
+        ("right", "none", 0, "auto"),
+        ("insideH", "none", 0, "auto"),
+        ("insideV", "single", 24, "FFFFFF"),
+    ):
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:val"), val)
+        if val != "none":
+            el.set(qn("w:sz"), str(sz))
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), col)
+        bdr.append(el)
+    _insert_ooxml(tblPr, bdr, _TBLPR_ORDER)
+
+    mar = OxmlElement("w:tblCellMar")
+    for side, w in (("top", 75), ("left", 70), ("bottom", 75), ("right", 70)):
+        el = OxmlElement(f"w:{side}")
+        el.set(qn("w:w"), str(w))
+        el.set(qn("w:type"), "dxa")
+        mar.append(el)
+    _insert_ooxml(tblPr, mar, _TBLPR_ORDER)
+
+    col_w = 16.6 / max(1, n)
+    tblW = OxmlElement("w:tblW")
+    tblW.set(qn("w:w"), str(int(round(16.6 / 2.54 * 1440))))
+    tblW.set(qn("w:type"), "dxa")
+    _insert_ooxml(tblPr, tblW, _TBLPR_ORDER)
+    tblLayout = OxmlElement("w:tblLayout")
+    tblLayout.set(qn("w:type"), "fixed")
+    _insert_ooxml(tblPr, tblLayout, _TBLPR_ORDER)
+    for r in t.rows:
+        _set_row_props(r, is_header=False, cant_split=True)
+    for j, (lbl, val) in enumerate(items):
+        t.columns[j].width = Cm(col_w)
+        c0 = t.rows[0].cells[j]
+        c1 = t.rows[1].cells[j]
+        c0.width = Cm(col_w)
+        c1.width = Cm(col_w)
+        c0.vertical_alignment = WD_ALIGN_VERTICAL.BOTTOM
+        c1.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+        _shade_cell(c0, ACCENT_WEAK)
+        _shade_cell(c1, ACCENT_WEAK)
+        p0 = c0.paragraphs[0]
+        p0.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p0.paragraph_format.space_before = Pt(2)
+        p0.paragraph_format.space_after = Pt(1)
+        _add_rich_runs(p0, lbl, size=8.8, bold=False, color=MUTED, rich=True)
+        p1 = c1.paragraphs[0]
+        p1.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p1.paragraph_format.space_before = Pt(0)
+        p1.paragraph_format.space_after = Pt(3)
+        _add_rich_runs(p1, val, size=13.5, bold=True, color=ACCENT, rich=False)
+
+    p_gap = doc.add_paragraph()
+    p_gap.paragraph_format.space_after = Pt(3)
+    return t
+
+
+def _table(doc, headers, rows, widths=None, font_size=8.8, align_right_from=1,
+           bold_last=False, header_fill=ACCENT_WEAK, header_color=ACCENT, zebra=True,
+           caption=None, plain_cols=None, center_cols=None):
+    from docx.shared import Pt, Cm
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
+
+    if caption:
+        _para(doc, caption, size=9.5, bold=True, color=INK, align="center",
+              space_before=6, space_after=3, keep_with_next=True, rich=True)
+
+    ncol = len(headers)
+    plain_set = set(plain_cols or ())
+    center_set = set(center_cols or ())
+    t = doc.add_table(rows=1 + len(rows), cols=ncol)
+    t.alignment = WD_TABLE_ALIGNMENT.CENTER
+    t.autofit = False
+    _set_table_threeline(t)
+
+    def put(cell, text, bold=False, color=INK, align="left", size=font_size, rich=True):
         cell.text = ""
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
         p = cell.paragraphs[0]
         p.paragraph_format.space_after = Pt(0)
         p.paragraph_format.space_before = Pt(0)
-        if right:
+        p.paragraph_format.line_spacing = 1.15
+        if align == "right":
             p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        r = p.add_run("" if text is None else str(text))
-        _font(r, size, bold, color)
+        elif align == "center":
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _add_rich_runs(p, "" if text is None else str(text), size=size, bold=bold, color=color, rich=rich)
 
+    _set_row_props(t.rows[0], is_header=True, cant_split=True)
     for j, h in enumerate(headers):
         c = t.rows[0].cells[j]
         _shade_cell(c, header_fill)
-        put(c, h, bold=True, color=header_color, right=(j >= align_right_from))
+        _set_cell_borders(c, bottom=("single", 8, ACCENT))
+        al = "center" if j in center_set else ("right" if j >= align_right_from else "left")
+        put(c, h, bold=True, color=header_color, align=al, rich=True)
+
     for i, row in enumerate(rows):
         is_last = bold_last and i == len(rows) - 1
+        _set_row_props(t.rows[i + 1], is_header=False, cant_split=True)
         for j in range(ncol):
             c = t.rows[i + 1].cells[j]
             val = row[j] if j < len(row) else ""
-            put(c, val, bold=is_last, right=(j >= align_right_from))
+            al = "center" if j in center_set else ("right" if j >= align_right_from else "left")
+            put(c, val, bold=is_last, color=ACCENT if is_last else INK, align=al,
+                rich=(j not in plain_set))
             if is_last:
                 _shade_cell(c, ACCENT_WEAK)
+                _set_cell_borders(c, top=("single", 6, ACCENT_MID))
             elif zebra and i % 2 == 1:
-                _shade_cell(c, "F7F8FA")
+                _shade_cell(c, ZEBRA)
+
     if widths:
+        from docx.oxml.ns import qn
+        from docx.oxml import OxmlElement
+
+        tblPr = t._tbl.tblPr
+        tblW = OxmlElement("w:tblW")
+        tblW.set(qn("w:w"), str(int(round(sum(widths) / 2.54 * 1440))))
+        tblW.set(qn("w:type"), "dxa")
+        _insert_ooxml(tblPr, tblW, _TBLPR_ORDER)
+        tblLayout = OxmlElement("w:tblLayout")
+        tblLayout.set(qn("w:type"), "fixed")
+        _insert_ooxml(tblPr, tblLayout, _TBLPR_ORDER)
         for j, w in enumerate(widths):
+            t.columns[j].width = Cm(w)
             for row in t.rows:
                 row.cells[j].width = Cm(w)
-    # 表后小间距
+    # 表后适度间距
     p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(2)
+    p.paragraph_format.space_after = Pt(3)
     return t
 
 
@@ -674,8 +1115,10 @@ def _figure(doc, png_or_buf, caption, width_cm=15.6):
         return
     p = doc.paragraphs[-1]
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.space_before = Pt(6)
     p.paragraph_format.space_after = Pt(2)
-    c = _para(doc, caption, size=9, color=FAINT, align="center", space_after=8, italic=True)
+    p.paragraph_format.keep_with_next = True
+    _para(doc, caption, size=9.2, color=MUTED, align="center", space_after=8, italic=False, rich=True)
 
 
 def _fmt(v, dec=1, dash="—"):
@@ -687,24 +1130,41 @@ def _fmt(v, dec=1, dash="—"):
         return str(v)
 
 
-def _add_footer(doc, filename):
-    from docx.shared import Pt
+def _append_field(p, field_name, size=8.5, color=FAINT):
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
 
-    sec = doc.sections[0]
-    p = sec.footer.paragraphs[0]
-    p.alignment = 1
-    r = p.add_run(f"Aspen Plus 有效能（㶲）分析报告 · {filename} · 第 ")
-    _font(r, 8, False, FAINT)
-    r2 = p.add_run()
-    _font(r2, 8, False, FAINT)
+    r = p.add_run()
+    _font(r, size, False, color)
     f1 = OxmlElement("w:fldChar"); f1.set(qn("w:fldCharType"), "begin")
-    it = OxmlElement("w:instrText"); it.set(qn("xml:space"), "preserve"); it.text = "PAGE"
-    f2 = OxmlElement("w:fldChar"); f2.set(qn("w:fldCharType"), "end")
-    r2._r.append(f1); r2._r.append(it); r2._r.append(f2)
-    r3 = p.add_run(" 页")
-    _font(r3, 8, False, FAINT)
+    it = OxmlElement("w:instrText"); it.set(qn("xml:space"), "preserve"); it.text = f" {field_name} "
+    f2 = OxmlElement("w:fldChar"); f2.set(qn("w:fldCharType"), "separate")
+    f3 = OxmlElement("w:fldChar"); f3.set(qn("w:fldCharType"), "end")
+    r._r.append(f1); r._r.append(it); r._r.append(f2); r._r.append(f3)
+
+
+def _add_header_footer(doc, filename):
+    """首页不显示页眉；正文页显示细线页眉，全部页面底部显示「第 X 页 / 共 Y 页」。"""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    sec = doc.sections[0]
+    # 正文页页眉（第 2 页起）
+    hp = sec.header.paragraphs[0]
+    hp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    _set_par_borders(hp, bottom=("single", 4, BORDER_LIGHT, 3))
+    _add_rich_runs(hp, "Aspen Plus 有效能（㶲）与能量分析报告　·　", size=8.5, color=FAINT, rich=False)
+    _add_rich_runs(hp, str(filename), size=8.5, color=FAINT, rich=False)
+
+    # 页脚（首页 + 正文页统一居中：第 X 页 / 共 Y 页）
+    for ftr in (sec.first_page_footer, sec.footer):
+        fp = ftr.paragraphs[0]
+        fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _set_par_borders(fp, top=("single", 4, BORDER_ROW, 3))
+        _add_rich_runs(fp, "第 ", size=8.5, color=FAINT, rich=False)
+        _append_field(fp, "PAGE", size=8.5, color=FAINT)
+        _add_rich_runs(fp, " 页 / 共 ", size=8.5, color=FAINT, rich=False)
+        _append_field(fp, "NUMPAGES", size=8.5, color=FAINT)
+        _add_rich_runs(fp, " 页", size=8.5, color=FAINT, rich=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -712,10 +1172,9 @@ def _add_footer(doc, filename):
 # --------------------------------------------------------------------------- #
 def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                model: str = "", effort: str = "") -> dict:
-    from docx.shared import Cm, Pt, RGBColor
+    from docx.shared import Cm, Pt
     t0 = time.time()
     data = load_job_data(job)
-    title = f"有效能（㶲）分析报告（{'含 AI 分析' if with_ai else '图表版'}）"
 
     ai = None
     if with_ai:
@@ -731,58 +1190,65 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
     share_chart = _mpl_png_share(data)
 
     doc = _docx()
-    _add_footer(doc, data["filename"])
+    _add_header_footer(doc, data["filename"])
 
-    # ---------- 封面标题块 ----------
-    _para(doc, "ASPEN PLUS · EXERGY ANALYSIS REPORT", size=9, color=ACCENT, bold=True,
-          align="center", east="Calibri", space_after=2)
-    p = _para(doc, "", align="center", space_after=2)
-    r = p.add_run("有效能（㶲）分析报告")
-    _font(r, 22, True, "1D2129", east="微软雅黑")
-    _para(doc, f"源文件 {data['filename']}　·　任务号 {data['job_id']}　·　生成于 {time.strftime('%Y-%m-%d %H:%M:%S')}",
-          size=9, color=MUTED, align="center", space_after=2)
+    # ---------- 报告抬头横幅 ----------
+    p_kick = _para(doc, "ASPEN PLUS  ·  EXERGY & ENERGY ANALYSIS REPORT",
+                   size=9.0, color=ACCENT_MID, bold=True, align="center",
+                   space_before=0, space_after=4, rich=False)
+    _set_par_borders(p_kick, top=("single", 18, ACCENT, 6))
+
+    _para(doc, "有效能（㶲）与能量分析报告", size=21, bold=True, color=ACCENT,
+          align="center", space_before=2, space_after=4, rich=False)
+
+    p_meta = _para(doc, "", align="center", space_after=2)
+    _add_rich_runs(p_meta, "源文件：", size=9.2, color=MUTED, rich=False)
+    _add_rich_runs(p_meta, str(data["filename"]), size=9.2, bold=True, color=INK, rich=False)
+    _add_rich_runs(p_meta, "　|　任务号：", size=9.2, color=MUTED, rich=False)
+    _add_rich_runs(p_meta, str(data["job_id"]), size=9.2, color=INK, rich=False)
+    _add_rich_runs(p_meta, f"　|　生成时间：{time.strftime('%Y-%m-%d %H:%M:%S')}", size=9.2, color=MUTED, rich=False)
+
     if with_ai and ai:
-        _para(doc, f"AI 分析：模型 {ai.get('model', '')}" + (f"（思考强度 {ai.get('effort')}）" if ai.get("effort") else ""),
-              size=9, color=MUTED, align="center", space_after=8)
+        sub_txt = f"报告模式：计算结果、论文级图表与 AI 智能分析（模型：{ai.get('model', '')}" + (
+            f"，思考强度：{ai.get('effort')}" if ai.get("effort") else "") + "）"
     else:
-        _para(doc, "仅导出计算结果与图表（不含 AI 分析）", size=9, color=MUTED, align="center", space_after=8)
+        sub_txt = "报告模式：计算结果与论文级图表版（不含 AI 分析）"
+    p_sub = _para(doc, sub_txt, size=9.0, color=FAINT, align="center", space_after=10, rich=False)
+    _set_par_borders(p_sub, bottom=("single", 6, BORDER_LIGHT, 6))
 
-    # ---------- KPI 行 ----------
+    # ---------- KPI 卡片条 ----------
     k = data["kpi"]
-    kpi_headers = ["㶲效率 ε", "输入㶲 E_F [kW]", "产品㶲 E_P [kW]", "㶲损 E_D [kW]", "㶲损失 E_L [kW]"]
     _keps = _fnum(k.get("eps"))
-    kpi_vals = [
-        ("—" if _keps is None else f"{_keps:.1f}%"),
-        _fmt(_fnum(k.get("E_F")), 1), _fmt(_fnum(k.get("E_P")), 1), _fmt(_fnum(k.get("E_D")), 1), _fmt(_fnum(k.get("E_L")), 1),
-    ]
-    _table(doc, kpi_headers, [kpi_vals], widths=[3.3, 3.3, 3.3, 3.3, 3.3], font_size=10,
-           align_right_from=0, header_fill=ACCENT_WEAK, header_color="1D2129", zebra=False)
-    for c in doc.tables[-1].rows[1].cells:
-        for par in c.paragraphs:
-            for run in par.runs:
-                run.bold = True
-                run.font.size = Pt(12.5)
-                run.font.color.rgb = RGBColor.from_string(ACCENT)
+    _kpi_cards(doc, [
+        ("系统㶲效率 ε", "—" if _keps is None else f"{_keps:.1f}%"),
+        ("输入㶲 E_F [kW]", _fmt(_fnum(k.get("E_F")), 1)),
+        ("产品㶲 E_P [kW]", _fmt(_fnum(k.get("E_P")), 1)),
+        ("总㶲损 E_D [kW]", _fmt(_fnum(k.get("E_D")), 1)),
+        ("总㶲损失 E_L [kW]", _fmt(_fnum(k.get("E_L")), 1)),
+    ])
 
-    _para(doc, "分析顺序：① 能量收支 → ② 夹点与余热回收 → ③ 部件㶲损失（含先进㶲）→ ④ 经济与环境 → ⑤ 图表"
-               + (" → ⑥ AI 分析与改进建议" if (with_ai and ai) else "")
-               + "；文末为模型信息与诊断。",
-          size=8.8, color=MUTED, space_after=4)
+    _para(doc, "阅读导引：① 结果摘要 → ② 能量收支（第一定律）→ ③ 夹点与余热回收 → ④ 部件㶲平衡与目的㶲效率 → ⑤ 物流与能流明细 → ⑥ 㶲经济与㶲环境 → ⑦ 论文级热力学与㶲流图表"
+               + (" → ⑧ AI 智能分析与改进建议" if (with_ai and ai) else "")
+               + "；文末附模型信息与诊断记录。",
+          size=8.8, color=MUTED, space_after=5)
 
     if data["relaxed"]:
-        _callout(doc, "放宽口径：",
+        _callout(doc, "放宽口径提示：",
                  "本流程含仍未识别的单元类型（ExerPy 与扩展单元库都未覆盖），按「黑箱部件」纳入㶲平衡："
-                 "E_F = 入口物流㶲 + 热入，E_P = 出口物流㶲 + 热出，E_D = E_F − E_P；化学㶲按元素化学㶲严格式 e_tot=(h−T0·s)+ΣN_e·b_e 自算（e_CH = e_tot − e_PH）；"
+                 "E_F = 入口物流㶲 + 热入，E_P = 出口物流㶲 + 热出，E_D = E_F − E_P；化学㶲按元素化学㶲严格式 e_tot = (h − T0·s) + ΣN_e·b_e 自算（e_CH = e_tot − e_PH）；"
                  "零流量流股按 0 补齐；逐股热/机械㶲拆分不可用时按物理㶲整体计算。以上近似可能使系统闭合校验出现偏差，"
-                 "结果适合流程级筛查与部件排序，正式引用前请复核（详见文末「模型信息与诊断」）。")
+                 "结果适合流程级筛查与部件排序，正式引用前请复核（详见文末「模型信息与诊断」）。",
+                 fill=AMBER_WEAK, ink=AMBER_INK, bar=AMBER_BAR)
     if data.get("extended"):
         ext_note = next((str(n) for n in data["notes"] if "已扩展 ExerPy 未内置单元" in str(n)), "")
         ext_body = ext_note.replace("已扩展 ExerPy 未内置单元（按单元类型建模）：", "")
         _callout(doc, "扩展单元模型：",
                  "ExerPy 未内置的 Aspen 单元已按单元类型建模（非黑箱）：" + ext_body
-                 + "逐级塔内㶲损可在报告页「㶲损失与㶲流」章的「塔逐级剖面」中单独计算。", fill="EEF4FF", ink="1D4DBF")
+                 + "逐级塔内㶲损可在报告页「㶲损失与㶲流」章的「塔逐级剖面」中单独计算。",
+                 fill=BLUE_WEAK, ink=BLUE_INK, bar=ACCENT_MID)
 
     sec_no = [0]
+    tbl_no = [0]
 
     _CN_NUM = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
                "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八"]
@@ -794,6 +1260,10 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
 
     def sub(t):
         return _heading(doc, t, 2)
+
+    def tcap(t):
+        tbl_no[0] += 1
+        return f"表 {tbl_no[0]}　{t}"
 
     # ---------- 结果摘要 ----------
     sec("结果摘要")
@@ -823,9 +1293,10 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
         rows.insert(5, ["㶲改进潜力 IP = E_D×(1−ε)", f"{_fmt(_fnum(_met0.get('improvement_potential_kW')), 1)} kW"])
     if _met0.get("exergy_destruction_MJ_per_t") is not None:
         rows.insert(6, ["单位产品㶲损", f"{_fmt(_fnum(_met0.get('exergy_destruction_MJ_per_t')), 0)} MJ/t"])
-    _table(doc, ["项目", "数值 / 说明"], rows, widths=[4.6, 12.0], font_size=9.5, align_right_from=1)
+    _table(doc, ["项目", "数值 / 说明"], rows, widths=[4.8, 11.8], font_size=9.5, align_right_from=1,
+           caption=tcap("系统有效能（㶲）分析关键指标汇总"))
     _para(doc, "说明：以上 KPI 与部件/物流㶲数据来自本地 ExerPy 解析与 Aspen Plus 输出；需要自填的经济/环境参数按「留空不编默认值」原则处理。",
-          size=8.5, color=FAINT, space_after=4)
+          size=8.6, color=FAINT, space_after=4)
     _xb = (data.get("energy_analysis") or {}).get("exergy_breakdown") or {}
     if _xb:
         _xf, _xp, _xl = _xb.get("E_F") or {}, _xb.get("E_P") or {}, _xb.get("E_L") or {}
@@ -838,8 +1309,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
               " kW；E_L = 热损失 " + _fmt(_fnum(_xl.get("heat_rejection_kW")), 1) +
               " + 冷量㶲损失 " + _fmt(_fnum(_xl.get("cold_exergy_loss_kW")), 1) +
               (" + 物料损失 " + _fmt(_fnum(_xl.get("material_loss_kW")), 1) if (_fnum(_xl.get("material_loss_kW")) or 0) > 1e-6 else "") +
-              " kW。低于环境温度的热㶲为负（㶲流向与热流相反）：冷却热出 E<0 记为冷量㶲输入（制冷），加热热入 E<0 记为冷量㶲损失；轴功输出计为产品。",
-              size=8.5, color=MUTED, space_after=6)
+              " kW。低于环境温度的热㶲为负（㶲流向与热流相反）：冷却热出 E < 0 记为冷量㶲输入（制冷），加热热入 E < 0 记为冷量㶲损失；轴功输出计为产品。",
+              size=8.8, color=MUTED, space_after=6)
 
     # ---------- 能量分析（第一定律） ----------
     en = data.get("energy")
@@ -857,7 +1328,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                     _fmt(_fnum(t.get("exergy_kW")), 2), str(t.get("utility") or "—"),
                 ])
             _table(doc, ["连接", "设备", "类型", "方向", "热负荷 [kW]", "温度 [°C]", "热㶲 [kW]", "公用工程"],
-                   rows_e, widths=[2.9, 1.8, 2.0, 1.4, 2.1, 1.7, 1.8, 2.0], font_size=8.3)
+                   rows_e, widths=[2.8, 1.8, 2.0, 1.5, 2.1, 1.8, 1.9, 2.7], font_size=8.3,
+                   caption=tcap("热负荷与公用工程能流明细"), plain_cols={0, 1, 7}, center_cols={3})
         works_e = en.get("works") or []
         if works_e:
             sub("轴功 / 电功连接")
@@ -866,7 +1338,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                 rows_w.append([str(w.get("connection", "")), str(w.get("block", "")),
                                "功入" if w.get("direction") == "in" else "功出",
                                _fmt(_fnum(w.get("power_kW")), 2)])
-            _table(doc, ["连接", "设备", "方向", "功率 [kW]"], rows_w, widths=[4.6, 4.0, 2.2, 4.2], font_size=8.6)
+            _table(doc, ["连接", "设备", "方向", "功率 [kW]"], rows_w, widths=[4.6, 4.2, 2.4, 5.4],
+                   font_size=8.6, caption=tcap("轴功与电功连接明细"), plain_cols={0, 1}, center_cols={2})
         kpi_e = [
             ["加热公用工程合计", f"{_fmt(_fnum(en.get('hot_utility_total_kW')), 1)} kW"],
             ["冷却公用工程合计", f"{_fmt(_fnum(en.get('cold_utility_total_kW')), 1)} kW"],
@@ -875,17 +1348,18 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
             ["功/电输入合计 W_in", f"{_fmt(_fnum(en.get('work_in_total_kW')), 1)} kW"],
             ["轴功输出合计 W_out", f"{_fmt(_fnum(en.get('work_out_total_kW')), 1)} kW"],
             ["净功输入 W_net（W_in − W_out）", f"{_fmt(_fnum(en.get('net_work_in_kW')), 1)} kW"],
-            ["机械/电机损失（轴端−物流焓差）", f"{_fmt(_fnum(en.get('mechanical_loss_total_kW')), 1)} kW"],
+            ["机械/电机损失（轴端 − 物流焓差）", f"{_fmt(_fnum(en.get('mechanical_loss_total_kW')), 1)} kW"],
             ["进出料焓变 ΔH（产品 − 进料）", f"{_fmt(_fnum(en.get('stream_enthalpy_change_kW')), 1)} kW"],
             ["第一定律闭合残差（Q_net + W_net − 机械损失 − ΔH）", f"{_fmt(_fnum(en.get('closure_residual_kW')), 1)} kW（"
              + (f"{100 * (_fnum(en.get('closure_residual_rel')) or 0):.2f}%" if en.get('closure_residual_rel') is not None else "—") + "）"],
-            ["系统熵产率 S_gen = E_D/T0", f"{_fmt(_fnum(en.get('entropy_generation_total_kW_K')), 2)} kW/K"],
+            ["系统熵产率 S_gen = E_D / T0", f"{_fmt(_fnum(en.get('entropy_generation_total_kW_K')), 2)} kW/K"],
         ]
-        _table(doc, ["项目", "数值"], kpi_e, widths=[6.6, 9.8], font_size=9)
+        _table(doc, ["项目", "数值"], kpi_e, widths=[6.8, 9.8], font_size=9,
+               caption=tcap("系统第一定律能量收支与闭合校核汇总"))
         _para(doc, "说明：热负荷/温度为 Aspen 公用工程与能量流读数（供汽按 TIN、冷却水按 TIN→TOUT 对数平均温度）；"
                    "未指定公用工程的换热器按工艺物流对数平均温位（可逆换热）折算热㶲，温度列由 E/Q 反算以保证与热㶲一致；"
                    "热回收对（一冷一热负荷匹配的 Heater）按内部热回收连接计，不计入外部公用工程。"
-                   "闭合按 ΔH = Q_net + W_net 校核，残差 >1% 时诊断区会给出告警。", size=8.5, color=FAINT)
+                   "闭合按 ΔH = Q_net + W_net 校核，残差 > 1% 时诊断区会给出告警。", size=8.6, color=FAINT)
 
     # ---------- 夹点分析与能量指标 ----------
     ea = data.get("energy_analysis")
@@ -914,7 +1388,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
             ["单位产品冷耗 / 净热", f"{_fmt(_fnum(met.get('cold_utility_kWh_per_t')), 1)} kWh/t / {_fmt(_fnum(met.get('net_heat_kWh_per_t')), 2)} kWh/t"],
             ["比熵产率", f"{_fmt(_fnum(met.get('specific_entropy_generation_kJ_per_t_K')), 0)} kJ/(t·K)"],
         ]
-        _table(doc, ["项目", "数值"], kpi_p, widths=[6.6, 9.8], font_size=9)
+        _table(doc, ["项目", "数值"], kpi_p, widths=[6.8, 9.8], font_size=9,
+               caption=tcap("夹点分析目标与单位产品能耗指标"))
 
         if pin.get("problem_table"):
             sub("问题表（Problem Table，移位温位 T*）")
@@ -926,9 +1401,10 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                     _fmt(_fnum(r.get("cascade_in_kW")), 2), _fmt(_fnum(r.get("cascade_out_kW")), 2),
                 ])
             _table(doc, ["区间 T* [°C]", "热流放热 [kW]", "冷流吸热 [kW]", "净热 [kW]", "级联流入 [kW]", "级联流出 [kW]"],
-                   rows_pt, widths=[3.2, 2.6, 2.6, 2.4, 2.8, 2.8], font_size=8.5)
+                   rows_pt, widths=[3.4, 2.6, 2.6, 2.5, 2.75, 2.75], font_size=8.5,
+                   caption=tcap("移位温位区间热量级联问题表"))
             _para(doc, "注：级联热流为 0 的边界即夹点；等温流股（再沸/冷凝/相变）的潜热记在温位点上，边界级联明细见报告页夹点章「边界级联」与原始数据表「夹点边界级联」。",
-                  size=8.3, color=FAINT)
+                  size=8.5, color=FAINT)
 
         pst = ea.get("pinch_streams") or []
         if pst:
@@ -944,7 +1420,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                     str(x.get("utility") or x.get("mode") or ""),
                 ])
             _table(doc, ["名称", "设备", "类型", "Ts [°C]", "Tt [°C]", "Q [kW]", "CP [kW/K]", "来源", "公用工程/模式"],
-                   rows_ps, widths=[2.4, 1.6, 1.9, 1.4, 1.4, 1.6, 1.5, 1.9, 2.3], font_size=8.2)
+                   rows_ps, widths=[2.3, 1.6, 1.9, 1.4, 1.4, 1.7, 1.6, 2.0, 2.7], font_size=8.2,
+                   caption=tcap("夹点分析工艺热/冷流股清单"), plain_cols={0, 1, 8}, center_cols={2})
 
         us = ea.get("utility_summary") or []
         if us:
@@ -955,20 +1432,24 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                         " / ".join(f"{_fnum(t):.1f}" for t in (u.get("temps") or []))]
                        for u in us]
             _table(doc, ["公用工程", "方向", "热负荷 [kW]", "热㶲 [kW]", "涉及设备", "温位 [°C]"], rows_us,
-                   widths=[2.2, 1.2, 2.5, 2.3, 4.2, 3.0], font_size=8.5)
+                   widths=[2.4, 1.3, 2.5, 2.3, 4.8, 3.3], font_size=8.5,
+                   caption=tcap("公用工程分项热负荷与热㶲汇总"), plain_cols={0, 4}, center_cols={1})
         dg = ea.get("diagnosis") or {}
         dg_items = dg.get("items") or []
         if dg_items:
             sub("自动诊断与优化建议")
-            _para(doc, "以下条目由工具按固定规则从本次计算数值自动生成（无需 AI）：", size=8.5, color=FAINT, space_after=3)
+            _para(doc, "以下条目由工具按固定规则从本次计算数值自动生成（无需 AI）：", size=8.6, color=FAINT, space_after=3)
             for it in dg_items:
-                lv = {"ok": "通过", "info": "说明", "action": "建议", "warn": "告警"}.get(it.get("level"), "说明")
-                _bullet(doc, f"【{lv}】{it.get('title', '')}：{it.get('detail', '')}", size=9.0)
+                lv_raw = it.get("level")
+                lv = {"ok": "通过", "info": "说明", "action": "建议", "warn": "告警"}.get(lv_raw, "说明")
+                lv_col = {"ok": "1E8449", "info": ACCENT_MID, "action": ACCENT, "warn": AMBER_INK}.get(lv_raw, MUTED)
+                _bullet(doc, f"{it.get('title', '')}：{it.get('detail', '')}", size=9.2,
+                        bold_prefix=f"【{lv}】", prefix_color=lv_col)
         chk = pin.get("checks") or {}
         _para(doc, f"自检：全局能量平衡残差 {_fmt(_fnum(chk.get('global_balance_residual_kW')), 4)} kW；"
                    f"复合曲线间距残差 {_fmt(_fnum(chk.get('composite_gap_residual_kW')), 5)} kW；"
                    f"级联非负 {'通过' if chk.get('cascade_nonnegative') else '未通过'}；夹点数 {chk.get('n_pinch_points', '—')}。",
-              size=8.3, color=FAINT)
+              size=8.5, color=FAINT)
 
     # ---------- 部件㶲平衡表 ----------
     sec("部件㶲平衡表")
@@ -993,9 +1474,10 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
         ])
     if rows3:
         _table(doc, ["部件", "E_F [kW]", "E_P [kW]", "E_D [kW]", "E_L [kW]", "IP [kW]", "ε [%]", "y [%]", "y* [%]"],
-               rows3, widths=[2.0, 1.95, 1.95, 1.9, 1.55, 1.65, 1.55, 1.6, 1.6], font_size=8.2, bold_last=bool(data["tot"]))
-        _para(doc, "注：E_D 为负的部件属闭合偏差项，不是真实㶲收益；IP = E_D×(1−ε) 为㶲改进潜力（粗略上界），仅对正㶲损部件有意义；TOT 行为汇总行。",
-              size=8.3, color=FAINT)
+               rows3, widths=[2.2, 1.9, 1.9, 1.9, 1.6, 1.7, 1.8, 1.8, 1.8], font_size=8.3,
+               bold_last=bool(data["tot"]), caption=tcap("各部件有效能（㶲）平衡与效率指标"), plain_cols={0})
+        _para(doc, "注：E_D 为负的部件属闭合偏差项，不是真实㶲收益；IP = E_D×(1−ε) 为㶲改进潜力（粗略上界），仅对正㶲损部件有意义；y = E_D/E_F,tot 为相对系统总输入㶲的损占比，y* = E_D/E_D,tot 为相对总㶲损的占比；TOT 行为系统汇总行。",
+              size=8.5, color=FAINT)
     else:
         _para(doc, "（无 components.csv 数据）", size=9, color=FAINT)
 
@@ -1005,19 +1487,21 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
         sec("目的㶲效率（收益㶲 / 代价㶲，与文献参考区间对照）")
         _rows_pe = []
         for p_ in _pe:
+            _nr = bool(p_.get("no_range"))
             _lo, _hi = p_.get("ref_low_pct"), p_.get("ref_high_pct")
-            _rng = "—" if _lo is None or _hi is None else f"{_lo:g}–{_hi:g}"
-            _in = "是" if p_.get("in_range") is True else ("否" if p_.get("in_range") is False else "—")
+            _rng = "—" if (_nr or _lo is None or _hi is None) else f"{_lo:g}–{_hi:g}"
+            _in = "—" if _nr else ("是" if p_.get("in_range") is True else ("否" if p_.get("in_range") is False else "—"))
             _rows_pe.append([
                 str(p_.get("component", "")), str(p_.get("type", "")),
                 _fmt(_fnum(p_.get("eta_pct")), 1),
                 _fmt(_fnum(p_.get("benefit_kW")), 1), _fmt(_fnum(p_.get("cost_kW")), 1),
-                str(p_.get("basis", ""))[:40], _rng, _in,
+                str(p_.get("basis", ""))[:44], _rng, _in,
             ])
         _table(doc, ["部件", "类型", "目的㶲效率 [%]", "收益㶲 [kW]", "代价㶲 [kW]", "计算口径", "参考区间 [%]", "在区间内"],
-               _rows_pe, widths=[1.5, 2.1, 1.7, 1.5, 1.5, 5.0, 1.6, 1.2], font_size=7.8)
+               _rows_pe, widths=[1.6, 2.1, 1.8, 1.5, 1.5, 5.1, 1.7, 1.3], font_size=8.0,
+               caption=tcap("各部件目的㶲效率与文献参考区间对照"), plain_cols={0, 1}, center_cols={6, 7})
         _para(doc, "注：KPI 的 ε = E_P/E_F 是「总㶲效率（保留率）」，含过路化学㶲；本表为收益㶲/代价㶲口径，可与文献参考区间对照。"
-                   "未指定公用工程的单股换热器按可逆换热建模（≈100%）；冷却水排热属耗散部件、不套用区间。", size=8.3, color=FAINT)
+                   "未指定公用工程的单股换热器按可逆换热建模（≈100%）；冷却水排热属耗散部件、不套用区间。", size=8.5, color=FAINT)
 
     # ---------- 物流㶲表 ----------
     if data["materials"]:
@@ -1031,8 +1515,9 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                 _fmt(_fnum(r.get("s [J/kgK]")), 1), _fmt(_fnum(r.get("E [kW]")), 1),
                 _fmt(_fnum(r.get("e^PH [kJ/kg]")), 2), _fmt(_fnum(r.get("e^CH [kJ/kg]")), 1),
             ])
-        _table(doc, ["物流", "m [kg/s]", "T [°C]", "p [bar]", "h [kJ/kg]", "s [J/kgK]", "E [kW]", "e^PH [kJ/kg]", "e^CH [kJ/kg]"],
-               rows4, widths=[2.3, 1.7, 1.5, 1.5, 1.9, 1.9, 1.9, 1.9, 1.9], font_size=8.3)
+        _table(doc, ["物流", "m [kg/s]", "T [°C]", "p [bar]", "h [kJ/kg]", "s [J/(kg·K)]", "E [kW]", "e^PH [kJ/kg]", "e^CH [kJ/kg]"],
+               rows4, widths=[2.2, 1.7, 1.5, 1.5, 1.9, 2.0, 1.9, 1.95, 1.95], font_size=8.3,
+               caption=tcap("工艺物流热力学状态与物理/化学㶲明细"), plain_cols={0})
 
     # ---------- 能流表 ----------
     if data["non_material"]:
@@ -1043,7 +1528,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                           _fmt(_fnum(r.get("Energy Flow [kW]")), 1),
                           _fmt(_fnum(r.get("Exergy Flow [kW]")), 1)])
         _table(doc, ["能流", "类型", "能量流 [kW]", "㶲流 [kW]"], rows5,
-               widths=[5.0, 2.2, 4.6, 4.6], font_size=9)
+               widths=[5.2, 2.4, 4.5, 4.5], font_size=9,
+               caption=tcap("非物料能流（热流与功流）明细"), plain_cols={0}, center_cols={1})
 
     # ---------- 㶲经济 / 环境 ----------
     _econ_rows = _read_csv(job / "execo_components.csv")
@@ -1051,77 +1537,82 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
     if _econ_rows or env_rows:
         sec("㶲经济 / 㶲环境结果（已填参数）")
         if _econ_rows:
-            _para(doc, "SPECO 㶲经济学（货币成本，单位见列名）", size=9.5, bold=True)
+            sub("SPECO 㶲经济学（货币成本，单位见列名）")
             keep_e = [c for c in _econ_rows[0].keys()
                       if c == "Component" or c.startswith(("C_F [", "C_P [", "C_D [", "Z [", "C_D+Z [",
                                                            "f [%]", "r [%]", "c_F [", "c_P ["))]
             if len(keep_e) > 1:
                 rows6e = [[str(r.get(c, ""))[:36] for c in keep_e] for r in _econ_rows]
-                _table(doc, keep_e, rows6e, widths=[2.4] + [13.5 / max(1, len(keep_e) - 1)] * (len(keep_e) - 1),
-                       font_size=8.2, align_right_from=1)
+                _table(doc, keep_e, rows6e, widths=[2.6] + [14.0 / max(1, len(keep_e) - 1)] * (len(keep_e) - 1),
+                       font_size=8.2, align_right_from=1, caption=tcap("SPECO 部件㶲经济学分析结果"), plain_cols={0})
             else:
                 _para(doc, "（execo_components.csv 列名未识别）", size=9, color=FAINT)
         if env_rows:
-            _para(doc, "㶲环境学（CO₂e 分摊）", size=9.5, bold=True)
+            sub("㶲环境学（CO2e 分摊）")
             keep = [c for c in env_rows[0].keys() if c in ("Component", "C_F [kgCO2e/h]", "C_P [kgCO2e/h]",
                                                              "C_D [kgCO2e/h]", "Z [kgCO2e/h]", "C_D+Z [kgCO2e/h]", "f [%]", "r [%]")]
             if len(keep) > 1:
                 rows6 = [[str(r.get(c, ""))[:40] for c in keep] for r in env_rows]
-                _table(doc, keep, rows6, widths=[2.4] + [13.5 / max(1, len(keep) - 1)] * (len(keep) - 1),
-                       font_size=8.5, align_right_from=1)
+                _table(doc, keep, rows6, widths=[2.6] + [14.0 / max(1, len(keep) - 1)] * (len(keep) - 1),
+                       font_size=8.5, align_right_from=1, caption=tcap("部件㶲环境学（CO2e）分摊结果"), plain_cols={0})
     else:
         sec("㶲经济 / 㶲环境")
-        _para(doc, "未填经济/环境参数（电价、物料价、部件投资 Z、CO₂e 因子——按「留空不编默认值」原则），本次未计算㶲经济学与㶲环境学；"
+        _para(doc, "未填经济/环境参数（电价、物料价、部件投资 Z、CO2e 因子——按「留空不编默认值」原则），本次未计算㶲经济学与㶲环境学；"
                    "可在报告页尾填写参数后重算，再导出 Word。", size=9.5, color=MUTED)
 
     # ---------- 图表 ----------
     sec("图表（热力学图与㶲流图）")
     fig_no = [0]
 
-    def fig_cap(txt):
+    def _add_pic(src, cap, width_cm=15.4, check_tall=False):
+        try:
+            if check_tall:
+                try:
+                    from PIL import Image as _PILImage
+                    with _PILImage.open(src) as _im:
+                        _iw, _ih = _im.size
+                    _ar = float(_ih) / max(1.0, float(_iw))
+                except Exception:
+                    _ar = 0.0
+                if _ar > 1.15:
+                    doc.add_picture(str(src), height=Cm(20.5))
+                else:
+                    doc.add_picture(str(src), width=Cm(width_cm))
+            else:
+                doc.add_picture(src, width=Cm(width_cm))
+        except Exception as e:
+            _para(doc, f"（插图失败：{e}）", size=9, color=FAINT)
+            return
+        p_img = doc.paragraphs[-1]
+        p_img.alignment = 1
+        p_img.paragraph_format.space_before = Pt(6)
+        p_img.paragraph_format.space_after = Pt(2)
+        p_img.paragraph_format.keep_with_next = True
         fig_no[0] += 1
-        _para(doc, f"图 {fig_no[0]}　{txt}", size=9, color=FAINT, align="center", space_after=8, italic=True)
+        _para(doc, f"图 {fig_no[0]}　{cap}", size=9.2, color=MUTED, align="center",
+              space_before=0, space_after=8, italic=False, rich=True)
 
     wf = job / "waterfall.png"
     if wf.is_file():
-        # 瀑布图高度随部件数自适应：竖长图在 Word 里按最大高度缩放，避免超出版心
-        try:
-            from PIL import Image as _PILImage
-            with _PILImage.open(wf) as _im:
-                _iw, _ih = _im.size
-            _ar = float(_ih) / max(1.0, float(_iw))
-        except Exception:
-            _ar = 0.0
-        if _ar > 1.15:
-            doc.add_picture(str(wf), height=Cm(21.0))
-        else:
-            doc.add_picture(str(wf), width=Cm(15.6))
-        doc.paragraphs[-1].alignment = 1
-        fig_cap("㶲瀑布图（输入㶲 E_F → 各部件㶲损 E_D → 产品㶲 E_P）")
+        _add_pic(wf, "㶲瀑布图（输入㶲 E_F → 各部件㶲损 E_D → 产品㶲 E_P）", width_cm=15.6, check_tall=True)
     else:
         _para(doc, "（本次未生成 waterfall.png，瀑布图缺失）", size=9, color=FAINT)
 
     if sankey_png and Path(sankey_png).is_file():
-        doc.add_picture(str(sankey_png), width=Cm(15.6))
-        doc.paragraphs[-1].alignment = 1
-        fig_cap("㶲流图（Grassmann 图，由 sankey.html 截图；交互版见报告页 report.html）")
+        _add_pic(str(sankey_png), "㶲流图（Grassmann 图，由 sankey.html 截图；交互版见报告页 report.html）", width_cm=15.6)
     else:
         _para(doc, "（Sankey 图为交互式 HTML（sankey.html），本机未找到 Edge/Chrome 可截图，故此处未嵌入图片；请在报告页查看。）",
               size=9, color=FAINT)
 
     if ed_chart is not None:
-        doc.add_picture(ed_chart, width=Cm(15.6))
-        doc.paragraphs[-1].alignment = 1
-        fig_cap("各部件㶲损 E_D 排序图（蓝色为正㶲损，橙色为负值/闭合偏差项）")
+        _add_pic(ed_chart, "各部件㶲损 E_D 排序图（深蓝为正㶲损，琥珀色为负值/闭合偏差项）", width_cm=15.4)
     else:
         _para(doc, "（部件 E_D 排序图生成失败）", size=9, color=FAINT)
     if share_chart is not None:
-        doc.add_picture(share_chart, width=Cm(15.0))
-        doc.paragraphs[-1].alignment = 1
-        fig_cap("各部件㶲损 E_D 占比（仅统计正㶲损部件）")
-    for _fn, _cap in (("composite.png", "热/冷复合曲线（HCC / CCC）· 曲线间距 = 级联热流，重叠段 = 最大热回收"),
+        _add_pic(share_chart, "各部件㶲损 E_D 占比（仅统计正㶲损部件）", width_cm=15.0)
+    for _fn, _cap in (("composite.png", "热/冷复合曲线（HCC / CCC）· 曲线间距 = 级联热流，重叠段 = 最大热回收 R"),
                       ("gcc.png", "总复合曲线（GCC）· 顶端 QH_min → 底端 QC_min"),
-                      ("dtmin_sweep.png", "ΔTmin 灵敏度：最小热/冷公用工程目标与最大热回收量"),
+                      ("dtmin_sweep.png", "ΔTmin 灵敏度分析：最小热/冷公用工程目标与最大热回收量 R"),
                       ("th.png", "温焓图（T–h）· 物流状态点与单进单出单元过程线"),
                       ("ts.png", "温熵图（T–s）· 物流状态点与过程线"),
                       ("ph.png", "压焓图（p–h）· 物流状态点与过程线"),
@@ -1133,14 +1624,12 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                       ("utility_exergy.png", "公用工程/热负荷项：热量 Q 与热㶲 E 对比（φ = E/Q）")):
         _fp = job / _fn
         if _fp.is_file() and _fp.stat().st_size > 1000:
-            doc.add_picture(str(_fp), width=Cm(15.2))
-            doc.paragraphs[-1].alignment = 1
-            fig_cap(_cap)
+            _add_pic(str(_fp), _cap, width_cm=15.4)
 
     # 先进㶲自动理想化结果（若已算）
     adv_auto = _json(job / "advance_exergy_auto.json")
     if isinstance(adv_auto, dict) and adv_auto.get("rows"):
-        _heading(doc, "先进㶲分解（自动理想化重算，已生成）", 2)
+        sub("先进㶲分解（自动理想化重算）")
         ar = []
         for r in adv_auto.get("rows") or []:
             ar.append([
@@ -1151,9 +1640,10 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                 "自动" if r.get("auto") else "实际值",
             ])
         _table(doc, ["部件", "E_D", "E_D^UN", "E_D^AV", "E_D^EN", "E_D^EX", "E_D^MEX", "来源"], ar,
-               widths=[2.3, 1.9, 1.9, 1.9, 1.9, 1.9, 1.9, 1.5], font_size=8.5)
+               widths=[2.4, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.2], font_size=8.5,
+               caption=tcap("先进㶲分析分解结果 [kW]"), plain_cols={0}, center_cols={7})
         _para(doc, "单位：kW。E_D^AV = E_D − E_D^UN；E_D^EX = E_D − E_D^EN；E_D^MEX 为混合外生项。",
-              size=8.5, color=FAINT)
+              size=8.6, color=FAINT)
 
     # ---------- AI 分析 ----------
     if with_ai and ai:
@@ -1162,14 +1652,14 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
         _para(doc, f"以下内容由大模型（{ai.get('model', '')}"
                    + (f"，思考强度 {ai.get('effort')}" if ai.get("effort") else "")
                    + f"，生成于 {ai.get('generated', '')}）基于本报告数值生成，属分析建议，关键结论请读者结合工艺条件复核。",
-              size=8.5, color=FAINT, space_after=6)
+              size=8.6, color=FAINT, space_after=6, rich=False)
 
         summary = an.get("summary")
         if summary:
             sub("总体评价")
             for para_txt in str(summary).split("\n"):
                 if para_txt.strip():
-                    _para(doc, para_txt.strip(), size=10.5, space_after=4)
+                    _para(doc, para_txt.strip(), size=10.5, align="justify", space_after=4.5)
 
         kf = an.get("key_findings") or []
         if kf:
@@ -1192,7 +1682,8 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                               str(it.get("comment") or "")])
             if rows2:
                 _table(doc, ["部件", "E_D [kW]", "占正㶲损 [%]", "AI 解读"], rows2,
-                       widths=[2.6, 2.1, 2.2, 9.7], font_size=8.8, align_right_from=1)
+                       widths=[2.6, 2.1, 2.3, 9.6], font_size=8.8, align_right_from=1,
+                       caption=tcap("主要部件㶲损 AI 逐项解读"), plain_cols={0})
 
         lim = an.get("limitations") or []
         if lim:
@@ -1203,31 +1694,30 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
         imp = an.get("improvements") or []
         if imp:
             sub("后续改进建议")
-            _para(doc, "（按优先级排序，作为本报告的收尾行动清单）", size=8.5, color=FAINT, space_after=3)
+            _para(doc, "（按优先级排序，作为本报告的收尾行动清单）", size=8.6, color=FAINT, space_after=3)
             for idx, it in enumerate(imp, 1):
                 if isinstance(it, dict):
                     pri = str(it.get("priority") or "—").strip()
                     ttl = str(it.get("title") or "").strip()
                     det = str(it.get("detail") or "").strip()
                     eff = str(it.get("expected_effect") or "").strip()
-                    p0 = _bullet(doc, f"【优先级：{pri}】{ttl}", size=10, style="List Number",
-                                 bold_prefix=None)
+                    pri_col = RED_INK if "高" in pri else (AMBER_INK if "中" in pri else ACCENT_MID)
+                    _bullet(doc, ttl, size=10, style="List Number",
+                            bold_prefix=f"【优先级：{pri}】", prefix_color=pri_col)
                     if det:
                         pp = doc.add_paragraph()
                         pp.paragraph_format.left_indent = Pt(18)
-                        pp.paragraph_format.space_after = Pt(1)
-                        rr = pp.add_run("做法：")
-                        _font(rr, 9.5, True, MUTED)
-                        rr2 = pp.add_run(det)
-                        _font(rr2, 9.5, False, None)
+                        pp.paragraph_format.space_after = Pt(1.5)
+                        pp.paragraph_format.line_spacing = 1.25
+                        _add_rich_runs(pp, "具体做法：", size=9.5, bold=True, color=ACCENT_MID, rich=False)
+                        _add_rich_runs(pp, det, size=9.5, bold=False, color=INK, rich=True)
                     if eff:
                         pp = doc.add_paragraph()
                         pp.paragraph_format.left_indent = Pt(18)
-                        pp.paragraph_format.space_after = Pt(4)
-                        rr = pp.add_run("预期效果：")
-                        _font(rr, 9.5, True, MUTED)
-                        rr2 = pp.add_run(eff)
-                        _font(rr2, 9.5, False, None)
+                        pp.paragraph_format.space_after = Pt(5)
+                        pp.paragraph_format.line_spacing = 1.25
+                        _add_rich_runs(pp, "预期效果：", size=9.5, bold=True, color=ACCENT_MID, rich=False)
+                        _add_rich_runs(pp, eff, size=9.5, bold=False, color=INK, rich=True)
                 else:
                     _bullet(doc, str(it), size=10, style="List Number")
 
@@ -1242,21 +1732,22 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
         ["报告生成时间", time.strftime("%Y-%m-%d %H:%M:%S")],
         ["AI 分析", ("已生成（模型 " + str(ai.get("model", "")) + "）") if (with_ai and ai) else "未包含（仅图表版）"],
     ]
-    _table(doc, ["项目", "内容"], rows7, widths=[4.2, 12.4], font_size=9)
+    _table(doc, ["项目", "内容"], rows7, widths=[4.2, 12.4], font_size=9,
+           caption=tcap("模型源文件与报告生成元数据"), plain_cols={1})
 
     notes = data["notes"]
     if notes:
         sub(f"诊断与告警（共 {len(notes)} 条，列前 30 条）")
         for n in notes[:30]:
-            _bullet(doc, n[:400], size=8.6, color=MUTED)
+            _bullet(doc, n[:400], size=8.8, color=MUTED)
         if len(notes) > 30:
-            _para(doc, f"…… 其余 {len(notes) - 30} 条见 exerpy.log / notes.json。", size=8.5, color=FAINT)
+            _para(doc, f"…… 其余 {len(notes) - 30} 条见 exerpy.log / notes.json。", size=8.6, color=FAINT, rich=False)
     else:
-        _para(doc, "无告警。", size=9, color=MUTED)
+        _para(doc, "无告警。", size=9.2, color=MUTED)
 
-    _para(doc, "", space_after=2)
-    _para(doc, "本报告由「Aspen 有效能（㶲）分析工具」自动生成。含 AI 分析时，AI 章节由大模型基于本报告数值撰写，仅作分析建议；"
-               "关键结论与数值请结合工艺条件复核。", size=8, color=FAINT, italic=True)
+    p_end = _para(doc, "本报告由「Aspen 有效能（㶲）分析工具」自动生成。含 AI 分析时，AI 章节由大模型基于本报告数值撰写，仅作分析建议；"
+                       "关键结论与数值请结合工艺条件复核。", size=8.5, color=FAINT, space_before=8, space_after=0, italic=False, rich=False)
+    _set_par_borders(p_end, top=("single", 4, BORDER_ROW, 6))
 
     filename = "report_ai.docx" if with_ai else "report_charts.docx"
     out = job / filename

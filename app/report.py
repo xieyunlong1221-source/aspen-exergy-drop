@@ -180,12 +180,17 @@ function dutyKW(v, u){
   const s = String(u || "").toLowerCase().replace(/\s+/g, "");
   let f = 4.184e-3;
   if(s === "cal/sec" || s === "cal/s") f = 4.184e-3;
-  else if(s === "kcal/s") f = 4.184;
+  else if(s === "kcal/s" || s === "kcal/sec") f = 4.184;
   else if(s === "kcal/hr" || s === "kcal/h") f = 1.163e-3;
-  else if(s === "w" || s === "j/s") f = 1e-3;
-  else if(s === "kw") f = 1;
-  else if(s === "mw") f = 1e3;
-  else if(s === "btu/hr") f = 0.293071e-3;
+  else if(s === "gcal/hr" || s === "gcal/h" || s === "mmkcal/hr" || s === "mmkcal/h") f = 4.184e6 / 3600;
+  else if(s === "w" || s === "j/s" || s === "j/sec") f = 1e-3;
+  else if(s === "kw" || s === "kj/s" || s === "kj/sec") f = 1;
+  else if(s === "mw" || s === "mj/s" || s === "mj/sec") f = 1e3;
+  else if(s === "kj/hr" || s === "kj/h") f = 1 / 3600;
+  else if(s === "mj/hr" || s === "mj/h") f = 1000 / 3600;
+  else if(s === "gj/hr" || s === "gj/h") f = 1e6 / 3600;
+  else if(s === "mmbtu/hr" || s === "mmbtu/h") f = 293.071;
+  else if(s === "btu/hr" || s === "btu/h") f = 0.293071e-3;
   return v * f;
 }
 function renderRad(res){
@@ -200,7 +205,7 @@ function renderRad(res){
       const edv = sr.map(r => r.E_D_kW).filter(v => v !== null && v !== undefined);
       const hasNeg = edv.some(v => v < 0);
       const maxAbs = Math.max.apply(null, edv.map(v => Math.abs(v)).concat([1e-9]));
-      const w = 640, hh = 156, padL = 40, padR = 10, padT = 24, padB = 22;
+      const w = 660, hh = 176, padL = 52, padR = 16, padT = 26, padB = 26;
       const nS = sr.length;
       const plotH = (hh - padT - padB) * (hasNeg ? 0.5 : 1);
       const base = padT + plotH;
@@ -208,20 +213,32 @@ function renderRad(res){
       let bars = "";
       sr.forEach((r, i) => {
         if(r.E_D_kW === null || r.E_D_kW === undefined) return;
-        const hpx = Math.abs(r.E_D_kW) / maxAbs * plotH * 0.92;
-        const x = padL + i * bw + bw * 0.15, bwid = Math.max(bw * 0.7, 1.5);
+        const hpx = Math.abs(r.E_D_kW) / maxAbs * plotH * 0.90;
+        const x = padL + i * bw + bw * 0.16, bwid = Math.max(bw * 0.68, 1.8);
         const y = r.E_D_kW >= 0 ? base - hpx : base;
-        bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bwid.toFixed(1) + '" height="' + Math.max(hpx,0.6).toFixed(1) + '" fill="' + (r.E_D_kW >= 0 ? '#0071E3' : '#FF9500') + '"><title>第' + r.stage + '级 E_D=' + rFmt(r.E_D_kW,2) + ' kW</title></rect>';
+        bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bwid.toFixed(1) + '" height="' + Math.max(hpx,0.8).toFixed(1) + '" rx="1.2" fill="' + (r.E_D_kW >= 0 ? '#1B4F8A' : '#D97706') + '"><title>第' + r.stage + '级 E_D=' + rFmt(r.E_D_kW,2) + ' kW</title></rect>';
       });
-      let lbl = "";
-      sr.forEach((r, i) => { if(i === 0 || (r.stage % 5 === 0) || i === nS - 1){ lbl += '<text x="' + (padL + i*bw + bw/2).toFixed(1) + '" y="' + (hh-6) + '" font-size="10" fill="#8E8E93" text-anchor="middle">' + r.stage + '</text>'; } });
-      const ylab = '<text x="4" y="13" font-size="11" fill="#6E6E73">E_D,i [kW]</text>'
-        + '<text x="' + (padL-4) + '" y="' + (padT+8).toFixed(1) + '" font-size="9" fill="#8E8E93" text-anchor="end">' + (maxAbs >= 100 ? maxAbs.toFixed(0) : maxAbs.toFixed(1)) + '</text>'
-        + '<text x="' + (padL-4) + '" y="' + (base-2).toFixed(1) + '" font-size="9" fill="#8E8E93" text-anchor="end">0</text>';
-      const zeroLine = '<line x1="' + padL + '" y1="' + base.toFixed(1) + '" x2="' + (w-padR) + '" y2="' + base.toFixed(1) + '" stroke="#C7C7CC" stroke-width="1"></line>';
-      h += '<svg width="' + w + '" height="' + hh + '" style="max-width:100%;background:#FFFFFF;border:1px solid #E5E5EA;border-radius:10px;margin-top:6px">' + ylab + zeroLine + bars + lbl + '</svg>';
+      // 横轴理论板刻度自适应步长，避免末级与前一个刻度重叠
+      const tickStep = Math.max(1, Math.ceil(nS / 12));
+      let lbl = "", lastTickX = -999;
+      sr.forEach((r, i) => {
+        const cx = padL + i * bw + bw / 2;
+        const isLast = (i === nS - 1);
+        const isFirst = (i === 0);
+        const isStep = (r.stage % tickStep === 0);
+        if(isFirst || (isStep && cx - lastTickX >= 28 && (!isLast || cx - lastTickX >= 24)) || (isLast && cx - lastTickX >= 22)){
+          lbl += '<text x="' + cx.toFixed(1) + '" y="' + (hh - 8) + '" font-size="10" fill="#475569" text-anchor="middle">' + r.stage + '</text>';
+          lastTickX = cx;
+        }
+      });
+      const gridTop = '<line x1="' + padL + '" y1="' + (padT + plotH * 0.10).toFixed(1) + '" x2="' + (w - padR) + '" y2="' + (padT + plotH * 0.10).toFixed(1) + '" stroke="#E2E8F0" stroke-dasharray="3,3" stroke-width="0.8"></line>';
+      const ylab = '<text x="8" y="15" font-size="11.5" fill="#1A202C" font-weight="600">逐级㶲损 E<tspan baseline-shift="sub" font-size="8.5">D,i</tspan> [kW]</text>'
+        + '<text x="' + (padL - 6) + '" y="' + (padT + plotH * 0.10 + 3).toFixed(1) + '" font-size="9.5" fill="#64748B" text-anchor="end">' + (maxAbs >= 100 ? maxAbs.toFixed(0) : maxAbs.toFixed(1)) + '</text>'
+        + '<text x="' + (padL - 6) + '" y="' + (base + 3).toFixed(1) + '" font-size="9.5" fill="#64748B" text-anchor="end">0</text>';
+      const zeroLine = '<line x1="' + padL + '" y1="' + base.toFixed(1) + '" x2="' + (w - padR) + '" y2="' + base.toFixed(1) + '" stroke="#64748B" stroke-width="1"></line>';
+      h += '<svg width="' + w + '" height="' + hh + '" style="max-width:100%;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:8px;margin-top:6px;font-family:\'Times New Roman\',SimSun,serif">' + gridTop + ylab + zeroLine + bars + lbl + '</svg>';
       const ck = stg.checks || {};
-      h += '<div class="kpis"><div class="kpi"><div class="l">逐级㶲损合计 ΣE_D [kW]</div><div class="v">' + rFmt(stg.total_E_D_kW,1) + '</div></div>'
+      h += '<div class="kpis"><div class="kpi"><div class="l">逐级㶲损合计 ΣE<sub>D</sub> [kW]</div><div class="v">' + rFmt(stg.total_E_D_kW,1) + '</div></div>'
         + '<div class="kpi"><div class="l">最大㶲损级</div><div class="v">' + (stg.worst_stage !== undefined ? stg.worst_stage : "—") + '</div></div>'
         + '<div class="kpi"><div class="l">最大级㶲损 [kW]</div><div class="v">' + rFmt(stg.worst_E_D_kW,1) + '</div></div>'
         + '<div class="kpi"><div class="l">校验：焓偏差 / 能量闭合</div><div class="v" style="font-size:13px;line-height:1.5">' + rFmt(ck.max_h_dev_J_mol,2) + ' J/mol<br>' + ((ck.max_energy_resid_rel !== undefined && ck.max_energy_resid_rel !== null) ? (ck.max_energy_resid_rel*100).toExponential(1) + ' %' : "—") + '</div></div></div>';
@@ -230,15 +247,24 @@ function renderRad(res){
       h += '<ul class="notes">' + stg.notes.map(t => '<li>' + aiEsc(t) + '</li>').join("") + '</ul>';
     }
     if(rows.length){
-      const w = 640, h2 = 120, pad = 30;
+      const w = 660, h2 = 142, padL = 52, padR = 18, padT = 26, padB = 24;
       const tcol = rows.map(r => { const e = srMap[r.stage] || {}; return (e.T_C !== undefined && e.T_C !== null) ? e.T_C : r.B_TEMP; });
       const tv = tcol.filter(v => v !== null && v !== undefined);
       if(tv.length){
         const tmin = Math.min.apply(null, tv), tmax = Math.max.apply(null, tv);
-        const X = i => pad + i * (w - 2*pad) / Math.max(1, rows.length - 1);
-        const Y = v => h2 - pad - (v - tmin) / Math.max(1e-9, tmax - tmin) * (h2 - 2*pad);
+        const tspan = Math.max(1e-6, tmax - tmin);
+        const X = i => padL + i * (w - padL - padR) / Math.max(1, rows.length - 1);
+        const Y = v => h2 - padB - (v - tmin) / tspan * (h2 - padT - padB);
         const pts = tcol.map((v, i) => (v === null || v === undefined) ? null : (X(i).toFixed(1) + "," + Y(v).toFixed(1))).filter(Boolean).join(" ");
-        h += '<svg width="' + w + '" height="' + h2 + '" style="max-width:100%;background:#FFFFFF;border:1px solid #E5E5EA;border-radius:10px;margin-top:6px"><polyline fill="none" stroke="#0071E3" stroke-width="2" points="' + pts + '"></polyline><text x="8" y="16" font-size="11" fill="#6E6E73">T 剖面 [°C]：' + tmin.toFixed(1) + ' → ' + tmax.toFixed(1) + '</text></svg>';
+        const tAxes = '<line x1="' + padL + '" y1="' + padT + '" x2="' + padL + '" y2="' + (h2 - padB) + '" stroke="#CBD5E1" stroke-width="0.9"></line>'
+          + '<line x1="' + padL + '" y1="' + (h2 - padB) + '" x2="' + (w - padR) + '" y2="' + (h2 - padB) + '" stroke="#CBD5E1" stroke-width="0.9"></line>'
+          + '<text x="' + (padL - 6) + '" y="' + (padT + 4) + '" font-size="9.5" fill="#64748B" text-anchor="end">' + tmax.toFixed(1) + '</text>'
+          + '<text x="' + (padL - 6) + '" y="' + (h2 - padB + 3) + '" font-size="9.5" fill="#64748B" text-anchor="end">' + tmin.toFixed(1) + '</text>'
+          + '<text x="' + padL + '" y="' + (h2 - 8) + '" font-size="9.5" fill="#64748B" text-anchor="start">第 ' + rows[0].stage + ' 级</text>'
+          + '<text x="' + (w - padR) + '" y="' + (h2 - 8) + '" font-size="9.5" fill="#64748B" text-anchor="end">第 ' + rows[rows.length - 1].stage + ' 级</text>';
+        h += '<svg width="' + w + '" height="' + h2 + '" style="max-width:100%;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:8px;margin-top:6px;font-family:\'Times New Roman\',SimSun,serif">'
+          + tAxes + '<polyline fill="none" stroke="#1B4F8A" stroke-width="2.1" points="' + pts + '"></polyline>'
+          + '<text x="8" y="15" font-size="11.5" fill="#1A202C" font-weight="600">温度剖面 T [°C]：' + tmin.toFixed(1) + ' → ' + tmax.toFixed(1) + '</text></svg>';
       }
     }
     const u = b.units || {};
@@ -692,7 +718,7 @@ async function submitBoundary(){
     const started = Date.now();
     const timer = setInterval(async () => {
       try {
-        const s = await (await fetch("/api/status?job=" + JOB)).json();
+        const s = await (await fetch("/api/status?job=" + encodeURIComponent(JOB))).json();
         if(s.state === "done" && s.stage === "完成"){ clearInterval(timer); location.reload(); return; }
         if(s.state === "error"){ clearInterval(timer); bState("重算失败：" + (s.error || s.stage || "")); unlock(); return; }
         if(Date.now() - started > 180000){ clearInterval(timer); bState("超时，请刷新页面查看"); unlock(); return; }
@@ -777,21 +803,33 @@ async function aiSuggest(){
   if(ms){ ms.addEventListener("change", aiFillEfforts); }
   const sv = document.getElementById("btnAiSave");
   if(sv) sv.addEventListener("click", async () => {
+    if(sv.disabled) return;
     const st = document.getElementById("stAiSave");
     if(st) st.textContent = "保存中…";
+    sv.disabled = true;
     try{
+      const cfg = Object.assign({}, aiCfg(), {models: AI_MODELS || []});
       const r = await fetch("/api/ai_defaults_save", {method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify(Object.assign({}, aiCfg(), {models: AI_MODELS || []}))});
+        body: JSON.stringify(cfg)});
       const d = await r.json();
-      if(st) st.textContent = d.ok ? "✓ 已保存为默认配置（新生成的报告与 AI 调用即用新值）" : ("失败：" + (d.error || "?"));
+      if(d.ok){
+        if(cfg.key){
+          const k = document.getElementById("ai_key");
+          if(k) k.placeholder = "已保存于本机（不回显）；留空 = 用本机默认，填写则覆盖";
+        }
+        if(st) st.textContent = "✓ 已保存为默认配置（新生成的报告与 AI 调用即用新值）";
+      }else{
+        if(st) st.textContent = "失败：" + (d.error || "?");
+      }
     }catch(e){ if(st) st.textContent = "失败：" + e; }
+    finally{ sv.disabled = false; }
   });
   // 页面加载时同步本机默认配置（旧报告页也能拿到最新的 URL / Key 是否已存 / 模型列表）
   (async function aiSyncDefaults(){
     try{
       const d = await (await fetch("/api/ai_defaults")).json();
       const u = document.getElementById("ai_url");
-      if(u && !u.value && d.url) u.value = d.url;
+      if(u && d.url) u.value = d.url;
       const k = document.getElementById("ai_key");
       if(k) k.placeholder = d.has_key ? "已保存于本机（不回显）；留空 = 用本机默认，填写则覆盖" : "未保存；填 Key 后点「保存为默认配置」";
       if(d.models && d.models.length){
@@ -800,15 +838,15 @@ async function aiSuggest(){
         if(sel){
           const prev = sel.value;
           sel.innerHTML = d.models.map(m => '<option value="' + aiEsc(m.id) + '">' + aiEsc((m.name || m.id) + "（" + m.id + "）") + '</option>').join("");
-          if(prev && d.models.some(m => m.id === prev)) sel.value = prev;
-          else if(d.model && d.models.some(m => m.id === d.model)) sel.value = d.model;
+          if(d.model && d.models.some(m => m.id === d.model)) sel.value = d.model;
+          else if(prev && d.models.some(m => m.id === prev)) sel.value = prev;
         }
       }
+      aiFillEfforts();
       if(d.reasoning_effort){
         const ef = document.getElementById("ai_effort");
         if(ef && Array.prototype.some.call(ef.options, function(o){ return o.value === d.reasoning_effort; })) ef.value = d.reasoning_effort;
       }
-      aiFillEfforts();
     }catch(e){}
   })();
 })();
@@ -1367,7 +1405,7 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
             '<section class="card">\n'
             '  <h2><span class=\"stepno\">4</span>㶲经济学 SPECO <span class=\"tag\">待填参数</span></h2>\n'
             '  <p class="hint">未填写经济学参数，未计算。请到页尾「经济与环境参数」填入电力单价、物料/热输入单价、'
-            '各部件投资 Z（成本/h），再点页尾「按此边界重新计算」。</p>\n'
+            '各部件投资 Z（成本/h），再点该卡片底部的「按此参数重新计算」。</p>\n'
             '</section>'
         )
 
@@ -1537,7 +1575,8 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
                     continue
                 _eta = p.get("eta_pct")
                 try:
-                    _eta_txt = f"{float(_eta):.1f}" if _eta is not None else "—"
+                    _ef = float(_eta) if _eta is not None else None
+                    _eta_txt = f"{_ef:.1f}" if (_ef is not None and math.isfinite(_ef)) else "—"
                 except Exception:
                     _eta_txt = "—"
                 _nr = bool(p.get("no_range"))
@@ -1549,17 +1588,22 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
                 else:
                     _rng = "—"
                 _ir = p.get("in_range")
-                _ir_txt = "—" if (_nr or _ir is None) else ("是" if _ir is True else "否")
-                _ir_cls = "" if (_nr or _ir is None) else (" ok" if _ir is True else " action")
+                _eta_cell = f"<b>{_eta_txt}%</b>" if _eta_txt != "—" else "—"
+                if _nr or _ir is None:
+                    _ir_cell = "—"
+                elif _ir is True:
+                    _ir_cell = "<span class='badge ok'>是</span>"
+                else:
+                    _ir_cell = "<span class='badge action'>否</span>"
                 _prows += (
                     "<tr><td>" + html.escape(str(p.get("component", ""))) + "</td>"
                     "<td>" + html.escape(str(p.get("type", ""))) + "</td>"
-                    "<td><b>" + _eta_txt + "%</b></td>"
+                    "<td>" + _eta_cell + "</td>"
                     "<td>" + _fmt(p.get("benefit_kW"), 1) + "</td>"
                     "<td>" + _fmt(p.get("cost_kW"), 1) + "</td>"
                     "<td style='text-align:left;font-size:12.5px'>" + html.escape(str(p.get("basis") or "")) + "</td>"
                     "<td>" + html.escape(_rng) + "</td>"
-                    "<td><span class='badge" + _ir_cls + "'>" + _ir_txt + "</span></td></tr>"
+                    "<td>" + _ir_cell + "</td></tr>"
                 )
             purpose_block = (
                 "<section class='card' id='sec-purpose'>"

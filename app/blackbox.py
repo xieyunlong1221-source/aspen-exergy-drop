@@ -40,7 +40,7 @@ def enrich_shaft_power(data: dict) -> list[str]:
         return notes
     has_in, has_out = set(), set()
     for c in conns.values():
-        if isinstance(c, dict) and c.get("kind") == "power":
+        if isinstance(c, dict) and c.get("kind") == "power" and not c.get("_is_heat"):
             if c.get("target_component"):
                 has_in.add(c["target_component"])
             if c.get("source_component"):
@@ -84,7 +84,11 @@ def enrich_shaft_power(data: dict) -> list[str]:
             if not isinstance(comp, dict):
                 continue
             dH = _mh(name, "source_component") - _mh(name, "target_component")   # W：物流焓升为正
-            if abs(dH) <= 1.0:
+            try:
+                p_asp = abs(float(comp.get("P"))) if comp.get("P") is not None else 0.0
+            except Exception:
+                p_asp = 0.0
+            if abs(dH) <= 1.0 and p_asp <= 1.0:
                 continue
             # 判向优先用压差（p_out > p_in → 压缩耗功；p_out < p_in → 膨胀做功），压力相同/缺失时退回 ΔH：
             # 带冷却/等温压缩的压缩机可能出现 H_out ≤ H_in，仅按 ΔH 判向会把耗功误判成做功输出
@@ -97,10 +101,6 @@ def enrich_shaft_power(data: dict) -> list[str]:
             else:
                 is_comp = dH > 0
             gas = abs(dH)
-            try:
-                p_asp = float(comp.get("P")) if comp.get("P") is not None else 0.0
-            except Exception:
-                p_asp = 0.0
             W = p_asp if p_asp > 1.0 else gas
             loss = abs(W - gas)
             nm = f"{name}_POWER"
@@ -122,8 +122,8 @@ def enrich_shaft_power(data: dict) -> list[str]:
                 # 已按类型名误判方向的输入 power 连接（合成或 Aspen 自带，source=None）→ 原位翻转方向
                 flipped = False
                 for cn, c in list(conns.items()):
-                    if (isinstance(c, dict) and c.get("kind") == "power" and c.get("target_component") == name
-                            and c.get("source_component") is None):
+                    if (isinstance(c, dict) and c.get("kind") == "power" and not c.get("_is_heat")
+                            and c.get("target_component") == name and c.get("source_component") is None):
                         c.update({"source_component": name, "source_connector": 1,
                                   "target_component": None, "target_connector": None,
                                   "energy_flow": float(W), "E": float(W)})
@@ -222,33 +222,50 @@ def _to_K(v: float, unit: str) -> float:
         return v + 273.15
     if u in ("f", "degf"):
         return (v - 32.0) * 5.0 / 9.0 + 273.15
-    if u in ("r",):
+    if u in ("r", "degr", "rankine"):
         return v * 5.0 / 9.0
     return v
 
 
 def _q_W(v: float, unit: str) -> float:
-    """热负荷单位 → W（Aspen 输出常见单位：cal/sec、Btu/hr、W、kW、MW、kcal/hr 等）。"""
+    """热负荷单位 → W（Aspen 输出常见单位：cal/sec、Btu/hr、MMBtu/hr、W、kW、MW、kcal/hr、GJ/hr 等）。"""
     u = (unit or "").strip().lower().replace(" ", "")
-    if u in ("w", "j/s", ""):
+    if u in ("w", "j/s", "j/sec", ""):
         return v
-    if u in ("kw",):
+    if u in ("kw", "kj/s", "kj/sec"):
         return v * 1000.0
-    if u in ("mw",):
+    if u in ("mw", "mj/s", "mj/sec"):
         return v * 1e6
+    if u in ("gw", "gj/s", "gj/sec"):
+        return v * 1e9
+    if u in ("kj/hr", "kj/h"):
+        return v * 1000.0 / 3600.0
+    if u in ("mj/hr", "mj/h"):
+        return v * 1e6 / 3600.0
+    if u in ("gj/hr", "gj/h"):
+        return v * 1e9 / 3600.0
     if u in ("cal/sec", "cal/s"):
         return v * 4.184
-    if u in ("cal/hr", "cal/h", "kcal/hr", "kcal/h"):
-        base = 4184.0 if u.startswith("kcal") else 4.184
-        return v * base / 3600.0
     if u in ("kcal/sec", "kcal/s"):
         return v * 4184.0
+    if u in ("cal/hr", "cal/h"):
+        return v * 4.184 / 3600.0
+    if u in ("kcal/hr", "kcal/h"):
+        return v * 4184.0 / 3600.0
+    if u in ("mkcal/hr", "mkcal/h"):
+        return v * 4.184e6 / 3600.0
+    if u in ("mmkcal/hr", "mmkcal/h", "gcal/hr", "gcal/h"):
+        return v * 4.184e9 / 3600.0
+    if u in ("mmbtu/hr", "mmbtu/h"):
+        return v * 1055.056e6 / 3600.0
+    if u in ("mmbtu/sec", "mmbtu/s"):
+        return v * 1055.056e6
+    if u in ("mbtu/hr", "mbtu/h"):
+        return v * 1055.056e3 / 3600.0
     if "btu" in u:
         if "/s" in u:
             return v * 1055.056
         return v * 1055.056 / 3600.0
-    if u in ("mmbtu/hr", "mmbtu/h"):
-        return v * 1055.056e6 / 3600.0
     if "cal" in u:
         return v * 4.184
     return v
@@ -299,7 +316,8 @@ def _thermo_atoms_mw(name):
     if (letters.isupper() and len(letters) == 2 and _ATOMIC.get(letters) is not None
             and not any(ch.isdigit() for ch in nm)
             and letters in {"PB", "SN", "SI", "NA", "CA", "AL", "MG", "ZN", "MN", "CR",
-                            "AG", "AU", "PT", "HG", "TI", "BA", "SR", "LI"}):
+                            "AG", "AU", "PT", "HG", "TI", "BA", "SR", "LI",
+                            "HE", "NE", "AR", "KR", "XE"}):
         return {letters: 1}, _ATOMIC[letters] / 1000.0
     try:
         from thermo.chemical import Chemical
@@ -810,10 +828,14 @@ def _formula_atoms(formula):
     import re
 
     s = str(formula or "").strip().replace(" ", "")
-    m0 = re.match(r"[A-Za-z0-9()]+", s)
+    # 仅允许整串为合法化学式，或附带 Aspen 异构体编号后缀（如 C2H4O2-1、C4H8-D1）；
+    # 避免对 N-BUTANE / O-XYLENE / P-XYLENE / C_FEED 等带连字符/下划线的名称静默截断成单原子 N/O/P/C
+    m0 = re.fullmatch(r"([A-Za-z0-9()]+)(?:-(?:\d+|[A-Za-z]\d+))?", s)
     if not m0:
         return None
-    s = m0.group(0)
+    if "-" in s and len(m0.group(1)) < 2:
+        return None
+    s = m0.group(1)
     # 括号展开（支持嵌套）：把最内层 (group)n 反复替换为 group 重复 n 次
     for _ in range(30):
         m = re.search(r"\(([^()]+)\)(\d*)", s)

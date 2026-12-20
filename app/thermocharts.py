@@ -11,7 +11,12 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
+
+_APP_DIR = Path(__file__).resolve().parent
+if str(_APP_DIR) not in sys.path:
+    sys.path.insert(0, str(_APP_DIR))
 
 plt = None
 
@@ -101,93 +106,18 @@ def _state_groups(pts):
 
 
 def _color_for_x(x):
+    import chartstyle as cs
     if x >= 0.95:
-        return "#F53F3F"   # 汽相
+        return cs.PALETTE["red"]      # 汽相
     if x > 0.05:
-        return "#722ED1"   # 两相
-    return "#165DFF"       # 液相
+        return cs.PALETTE["purple"]   # 两相
+    return cs.PALETTE["navy"]         # 液相
 
 
-def _place_labels(ax, fig, items, fontsize=7.7, avoid_boxes=None):
-    """在数据点旁自动选不与其它标签/数据点重叠的位置，必要时画细引线。items=[(x,y,text,color)]"""
-    if not items:
-        return
-    try:
-        fig.canvas.draw()
-        trans = ax.transData.transform
-    except Exception:
-        trans = None
-    sc = fig.dpi / 72.0
-    fs = fontsize * sc  # px
-
-    def text_wh(t):
-        w = sum((fs * 1.02 if ord(ch) > 127 else fs * 0.58) for ch in t) + 4
-        return w, fs * 1.28 + 2
-
-    pboxes = list(avoid_boxes or [])
-    if trans is not None:
-        for x, y, t, c in items:
-            try:
-                px, py = trans((x, y))
-                pboxes.append((px - 4, py - 4, px + 4, py + 4))
-            except Exception:
-                pass
-    # 候选偏移（单位 pt）：右/左/上/下 + 斜向 + 远距离
-    cands = [(7, 5), (7, -12), (-7, 5), (-7, -12), (0, 8), (0, -14),
-             (12, 2), (-12, 2), (14, 11), (14, -17), (-14, 11), (-14, -17),
-             (22, 0), (-22, 0), (22, 16), (-22, 16), (22, -20), (-22, -20),
-             (34, 8), (-34, 8), (34, -16), (-34, -16), (0, 20), (0, -26),
-             (46, 10), (-46, 10), (46, -18), (-46, -18), (0, 32), (0, -38)]
-    placed = []
-    order = sorted(range(len(items)), key=lambda i: -items[i][1])
-    results = [None] * len(items)
-    for i in order:
-        x, y, t, c = items[i]
-        w, h = text_wh(t)
-        if trans is not None:
-            try:
-                px, py = trans((x, y))
-            except Exception:
-                px = py = 0.0
-        else:
-            px = py = 0.0
-        best = None
-        for dx, dy in cands:
-            dxp, dyp = dx * sc, dy * sc
-            x0 = px + dxp if dx >= 0 else px + dxp - w
-            x1 = x0 + w
-            y0 = py + dyp if dy >= 0 else py + dyp - h
-            y1 = y0 + h
-            ov = 0.0
-            if trans is not None:
-                for b in placed + pboxes:
-                    ox = min(x1, b[2]) - max(x0, b[0])
-                    oy = min(y1, b[3]) - max(y0, b[1])
-                    if ox > 0 and oy > 0:
-                        ov += ox * oy
-            if ov <= 0.01:
-                best = (dx, dy, (x0, y0, x1, y1), 0.0)
-                break
-            if best is None or ov < best[3]:
-                best = (dx, dy, (x0, y0, x1, y1), ov)
-        dx, dy, box, ov = best
-        placed.append(box)
-        results[i] = (dx, dy, ov)
-
-    for i, (x, y, t, c) in enumerate(items):
-        dx, dy, ov = results[i]
-        far = (abs(dx) >= 14 or abs(dy) >= 14)
-        kw = dict(xy=(x, y), xytext=(dx, dy), textcoords="offset points",
-                  ha="left" if dx >= 0 else "right",
-                  va="bottom" if dy >= 0 else "top",
-                  fontsize=fontsize, color=c, zorder=6,
-                  bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.72))
-        if far:
-            kw["arrowprops"] = dict(arrowstyle="-", color="#c9cdd4", lw=0.6, shrinkA=0, shrinkB=2)
-        try:
-            ax.annotate(t, **kw)
-        except Exception:
-            pass
+def _place_labels(ax, fig, items, fontsize=7.8, avoid_boxes=None):
+    """委托 chartstyle.place_labels：多圈防重叠 + 坐标轴与曲线避障。"""
+    import chartstyle as cs
+    return cs.place_labels(ax, fig, items, fontsize=fontsize, avoid_boxes=avoid_boxes)
 
 
 def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
@@ -219,23 +149,50 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
             return False
         return (max(vals) / min(vals)) > factor
 
+    import chartstyle as cs
     # 链接端点的坐标也纳入跨度判断
     allx = list(xs) + [p[xk] for p in by_name.values() if ok(p)]
     ally = list(ys) + [p[yk] for p in by_name.values() if ok(p)]
     xlog = _use_log(allx, xlog, 5.0)
     ylog = _use_log(ally, ylog, 4.0)
 
-    fig, ax = plt.subplots(figsize=(9.0, 5.5), dpi=200)
-    sizes = [26 + 28 * max(0.0, min(4.0, math.log10(1.0 + g["m"] * 10.0))) for g in groups]
+    # 状态点密集时适当放大画布与留白比例尺，给标签留足空间
+    dense = len(groups) > 10
+    fig_w = 9.4 if dense else 8.8
+    fig_h = 5.9 if dense else 5.4
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=cs.DEFAULT_DPI)
+    sizes = [30 + 28 * max(0.0, min(4.0, math.log10(1.0 + g["m"] * 10.0))) for g in groups]
     cols = [_color_for_x(g["x"]) for g in groups]
-    ax.scatter(xs, ys, s=sizes, c=cols, alpha=0.88, edgecolors="white", linewidths=0.9, zorder=4)
+    ax.scatter(xs, ys, s=sizes, c=cols, alpha=0.90, edgecolors="white", linewidths=1.0, zorder=4)
 
-    # 先设定坐标范围/刻度，便于过程线标签用显示坐标计算垂直偏移
+    # 先设定坐标范围、轴标题、图例并执行 tight_layout，冻结最终真实像素坐标系后再排布箭头与防重叠标签
     if xlog:
         ax.set_xscale("log")
     if ylog:
         ax.set_yscale("log")
-    ax.margins(x=0.16, y=0.14)
+    ax.margins(x=0.22 if dense else 0.18, y=0.20 if dense else 0.16)
+    if ylog:
+        ylabel = ylabel + "（对数坐标）"
+    if xlog:
+        xlabel = xlabel + "（对数坐标）"
+    ax.set_xlabel(xlabel, fontsize=10.5, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_ylabel(ylabel, fontsize=10.5, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_title(title, fontsize=12.0, color=cs.PALETTE["ink"], pad=12, fontweight="bold")
+    cs.style_axes(ax, grid_axis="both", minor_ticks=True)
+    if legend:
+        from matplotlib.lines import Line2D
+        handles = [
+            Line2D([0], [0], marker="o", color="none", markerfacecolor=cs.PALETTE["red"], markeredgecolor="white", markersize=7.8, label=r"汽相 ($x \geq 0.95$)"),
+            Line2D([0], [0], marker="o", color="none", markerfacecolor=cs.PALETTE["purple"], markeredgecolor="white", markersize=7.8, label=r"两相 ($0.05 < x < 0.95$)"),
+            Line2D([0], [0], marker="o", color="none", markerfacecolor=cs.PALETTE["navy"], markeredgecolor="white", markersize=7.8, label=r"液相 ($x \leq 0.05$)"),
+            Line2D([0], [0], color=cs.PALETTE["orange"], lw=1.8, marker=">", markersize=5.5, label="过程线：吸热/升温"),
+            Line2D([0], [0], color=cs.PALETTE["teal"], lw=1.8, marker=">", markersize=5.5, label="过程线：放热/降温"),
+        ]
+        fig.legend(handles=handles, loc="lower center", ncol=5, frameon=False, fontsize=8.4,
+                   bbox_to_anchor=(0.5, 0.005), handletextpad=0.45, columnspacing=1.2)
+        fig.tight_layout(rect=(0, 0.055, 1, 1))
+    else:
+        fig.tight_layout()
     try:
         fig.canvas.draw()
         trans = ax.transData.transform
@@ -250,7 +207,7 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
         if not a or not b or not ok(a) or not ok(b):
             continue
         x0, y0, x1, y1 = a[xk], a[yk], b[xk], b[yk]
-        col = "#F77234" if lk["dir"] == "heat" else ("#0FC6C2" if lk["dir"] == "cool" else "#86909c")
+        col = cs.PALETTE["orange"] if lk["dir"] == "heat" else (cs.PALETTE["teal"] if lk["dir"] == "cool" else cs.PALETTE["muted"])
         rad = 0.0
         side = 1.0
         if trans is not None:
@@ -263,7 +220,7 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
                 for (sang, smx, smy, sln) in segs:
                     da = abs((ang - sang + math.pi) % (2 * math.pi) - math.pi)
                     if da < math.radians(12) and math.hypot(mx - smx, my - smy) < 0.35 * max(ln, sln):
-                        rad = 0.16 * (1.0 if li % 2 == 0 else -1.0)
+                        rad = 0.18 * (1.0 if li % 2 == 0 else -1.0)
                         side = -1.0 if li % 2 == 0 else 1.0
                         break
                 segs.append((ang, mx, my, ln))
@@ -275,15 +232,17 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
         segs.append((0.0, 0.0, 0.0, 1.0))
         link_labels.append((lk, x0, y0, x1, y1, col, 0.0, 0.0, 1.0))
 
+    avoid = []
     for (lk, x0, y0, x1, y1, col, rad, ux, uy) in link_labels:
         try:
-            ap = dict(arrowstyle="-|>", color=col, lw=1.5, alpha=0.9, shrinkA=4, shrinkB=5, mutation_scale=9)
+            ap = dict(arrowstyle="-|>", color=col, lw=1.45, alpha=0.88, shrinkA=5, shrinkB=6, mutation_scale=9.5)
             if abs(rad) > 1e-9:
                 ap["connectionstyle"] = f"arc3,rad={rad}"
             ax.annotate("", xy=(x1, y1), xytext=(x0, y0), arrowprops=ap, zorder=3)
         except Exception:
             pass
-    # 过程线标签：放在箭头中点沿法向偏移 ~11 pt 处，避开线条
+    # 过程线标签：放到箭头中点沿法向偏移，并把标签框加入 avoid 供物流点标签避让
+    sc_px = fig.dpi / 72.0
     for lidx, (lk, x0, y0, x1, y1, col, rad, ux, uy) in enumerate(link_labels):
         try:
             gx, gy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
@@ -297,13 +256,20 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
                     qx = 0.25 * pa[0] + 0.5 * cx + 0.25 * pb[0]
                     qy = 0.25 * pa[1] + 0.5 * cy + 0.25 * pb[1]
                     gx, gy = ax.transData.inverted().transform((qx, qy))
-                # 标签：法向外侧 17 pt + 沿箭头方向错开 ±9 pt（相近箭头间避免相互叠印）
-                along = 9.0 if lidx % 2 == 0 else -9.0
-                ox_pt = ux * 17.0 + (vx / vln) * along
-                oy_pt = -uy * 17.0 - (vy / vln) * along
+                along = 10.0 if lidx % 2 == 0 else -10.0
+                ox_pt = ux * 16.0 + (vx / vln) * along
+                oy_pt = uy * 16.0 + (vy / vln) * along
+                try:
+                    gpx, gpy = trans((gx, gy))
+                    lpx, lpy = gpx + ox_pt * sc_px, gpy + oy_pt * sc_px
+                    lw_px = max(24.0, len(str(lk["unit"])) * 7.2 * 0.62 * sc_px)
+                    lh_px = 7.2 * 1.4 * sc_px
+                    avoid.append((lpx - lw_px / 2, lpy - lh_px / 2, lpx + lw_px / 2, lpy + lh_px / 2))
+                except Exception:
+                    pass
             ax.annotate(lk["unit"], xy=(gx, gy), xytext=(ox_pt, oy_pt), textcoords="offset points",
-                        fontsize=7.0, color=col, ha="center", va="center", zorder=5,
-                        bbox=dict(boxstyle="round,pad=0.16", fc="white", ec="none", alpha=0.78))
+                        fontsize=7.2, color=col, ha="center", va="center", zorder=5,
+                        bbox=dict(boxstyle="round,pad=0.16", fc="white", ec="none", alpha=0.86))
         except Exception:
             pass
 
@@ -311,46 +277,15 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
     for g in groups:
         names = g["names"]
         lbl = "/".join(names) if len(names) <= 3 else "/".join(names[:3]) + f" 等{len(names)}股"
-        items.append((g["rep"][xk], g["rep"][yk], lbl, "#1d2129"))
+        items.append((g["rep"][xk], g["rep"][yk], lbl, cs.PALETTE["ink"]))
     try:
-        _place_labels(ax, fig, items)
+        _place_labels(ax, fig, items, fontsize=7.6 if dense else 8.0, avoid_boxes=avoid)
     except Exception:
         for x, y, lbl, c in items:
-            ax.annotate(lbl, (x, y), xytext=(5, 5), textcoords="offset points", fontsize=7.4)
+            ax.annotate(lbl, (x, y), xytext=(6, 6), textcoords="offset points", fontsize=7.6)
 
-    if ylog:
-        ylabel = ylabel + "（对数轴）"
-    if xlog:
-        xlabel = xlabel + "（对数轴）"
-    ax.set_xlabel(xlabel, fontsize=10.5, color="#1d1d1f", labelpad=6)
-    ax.set_ylabel(ylabel, fontsize=10.5, color="#1d1d1f", labelpad=6)
-    ax.set_title(title, fontsize=12.2, color="#1d1d1f", pad=10, fontweight="semibold")
-    ax.grid(which="major", ls=":", alpha=0.45, color="#8e8e93", lw=0.7)
-    ax.grid(which="minor", ls=":", alpha=0.22, color="#c7c7cc", lw=0.5)
-    ax.minorticks_on()
-    ax.tick_params(axis="both", which="major", labelsize=9.6, colors="#3a3a3c", width=0.8, length=4)
-    ax.tick_params(axis="both", which="minor", colors="#8e8e93", width=0.5, length=2)
-    for sp in ("top", "right"):
-        ax.spines[sp].set_visible(False)
-    for sp in ("left", "bottom"):
-        ax.spines[sp].set_color("#8e8e93")
-        ax.spines[sp].set_linewidth(0.8)
-    if legend:
-        from matplotlib.lines import Line2D
-        handles = [
-            Line2D([0], [0], marker="o", color="none", markerfacecolor="#F53F3F", markeredgecolor="white", markersize=8, label="汽相 (x≥0.95)"),
-            Line2D([0], [0], marker="o", color="none", markerfacecolor="#722ED1", markeredgecolor="white", markersize=8, label="两相 (0.05<x<0.95)"),
-            Line2D([0], [0], marker="o", color="none", markerfacecolor="#165DFF", markeredgecolor="white", markersize=8, label="液相 (x≤0.05)"),
-            Line2D([0], [0], color="#F77234", lw=2.0, marker=">", markersize=6, label="过程线：吸热/升温"),
-            Line2D([0], [0], color="#0FC6C2", lw=2.0, marker=">", markersize=6, label="过程线：放热/降温"),
-        ]
-        fig.legend(handles=handles, loc="lower center", ncol=5, frameon=False, fontsize=8.6,
-                   bbox_to_anchor=(0.5, 0.005), handletextpad=0.4, columnspacing=1.4)
-        fig.tight_layout(rect=(0, 0.055, 1, 1))
-    else:
-        fig.tight_layout()
     out = job / fname
-    fig.savefig(str(out), dpi=200, bbox_inches="tight", facecolor="white")
+    fig.savefig(str(out), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
     plt.close(fig)
     return fname
 
@@ -358,8 +293,10 @@ def _chart(job: Path, pts, links, by_name, fname, xk, yk, xlabel, ylabel, title,
 def _tq_chart(job: Path, terms):
     if not terms:
         return None
-    fig, ax = plt.subplots(figsize=(7.9, 4.5), dpi=170)
-    ys = []
+    import chartstyle as cs
+    from matplotlib.patches import Patch
+
+    rows = []
     for t in terms:
         try:
             y = float(t.get("temperature_C") or 0.0)
@@ -369,34 +306,89 @@ def _tq_chart(job: Path, terms):
         if q <= 0:
             continue
         d_ = str(t.get("direction") or "")
-        is_in = d_ == "in"
-        is_int = d_ == "internal"
-        ys.append(y)
-        xv = q if (is_in or is_int) else -q
-        col_ = "#722ED1" if is_int else ("#F53F3F" if is_in else "#165DFF")
-        ax.barh(y, xv, height=2.4, color=col_, alpha=0.80, edgecolor="white")
-        _lbl = f"{t.get('connection', '')}  {q:,.0f} kW" + ("（内部热回收）" if is_int else "")
-        ax.annotate(_lbl, xy=(xv, y),
-                    xytext=(4 if (is_in or is_int) else -4, 3), textcoords="offset points",
-                    ha="left" if (is_in or is_int) else "right", fontsize=7.6, color="#1d2129")
-    if not ys:
-        plt.close(fig)
+        kind = "internal" if d_ == "internal" else ("in" if d_ == "in" else "out")
+        rows.append({"y": y, "q": q, "kind": kind, "name": str(t.get("connection", ""))})
+    if not rows:
         return None
-    ax.axvline(0, color="#86909c", lw=0.8)
-    ax.set_xlabel("热负荷 [kW]（右：热入 / 紫色：内部热回收 / 左：热出）", fontsize=9.5, color="#4e5969")
-    ax.set_ylabel("温位 T [°C]", fontsize=9.5, color="#4e5969")
-    ax.set_title("公用工程温位–热负荷图（T–Q）", fontsize=11.5, color="#1d2129")
-    ax.grid(axis="x", ls=":", alpha=0.42)
-    for sp in ("top", "right"):
-        ax.spines[sp].set_visible(False)
+
+    ys = [r["y"] for r in rows]
+    tspan = max(max(ys) - min(ys), 30.0)
+    bar_h = max(1.4, 0.032 * tspan)
+    fig, ax = plt.subplots(figsize=(8.6, max(4.6, min(6.8, 3.6 + 0.28 * len(rows)))), dpi=cs.DEFAULT_DPI)
+
+    right_rows, left_rows = [], []
+    max_pos, max_neg = 0.0, 0.0
+    for r in rows:
+        is_right = r["kind"] in ("in", "internal")
+        xv = r["q"] if is_right else -r["q"]
+        col_ = cs.PALETTE["purple"] if r["kind"] == "internal" else (cs.PALETTE["red"] if r["kind"] == "in" else cs.PALETTE["navy"])
+        ax.barh(r["y"], xv, height=bar_h, color=col_, alpha=0.86, edgecolor="white", linewidth=0.7, zorder=3)
+        if is_right:
+            max_pos = max(max_pos, r["q"])
+            right_rows.append((r, xv, col_))
+        else:
+            max_neg = max(max_neg, r["q"])
+            left_rows.append((r, xv, col_))
+
+    ylo = min(ys) - max(12.0, 0.14 * tspan)
+    yhi = max(ys) + max(12.0, 0.16 * tspan)
+    min_gap = max(bar_h * 1.45, 0.068 * (yhi - ylo))
+
+    # 左右两侧分别做纵向错位排布，彻底杜绝温位接近的标注叠字，并按最终标注范围动态扩展纵轴比例尺
+    all_adj_ys = list(ys)
+    for side_rows, is_right in ((right_rows, True), (left_rows, False)):
+        if not side_rows:
+            continue
+        raw_ys = [item[0]["y"] for item in side_rows]
+        adj_ys = cs.stagger_vertical(raw_ys, min_gap, ymin=ylo + 0.04 * (yhi - ylo), ymax=yhi - 0.04 * (yhi - ylo))
+        all_adj_ys.extend(adj_ys)
+        for (r, xv, col_), ay in zip(side_rows, adj_ys):
+            _lbl = f"{r['name']}  {r['q']:,.0f} kW" + ("（内回收）" if r["kind"] == "internal" else "")
+            moved = abs(ay - r["y"]) > 0.35 * bar_h
+            kw = dict(
+                xy=(xv, r["y"]),
+                xytext=(xv + (0.045 * max(max_pos, max_neg, 1.0) * (1 if is_right else -1)), ay),
+                textcoords="data",
+                ha="left" if is_right else "right", va="center",
+                fontsize=8.0, color=cs.PALETTE["ink"], zorder=6,
+                bbox=dict(boxstyle="round,pad=0.14", fc="white", ec="none", alpha=0.88),
+            )
+            if moved:
+                kw["arrowprops"] = dict(arrowstyle="-", color=cs.PALETTE["leader"], lw=0.72, shrinkA=0, shrinkB=2)
+            ax.annotate(_lbl, **kw)
+
+    span_q = max(max_pos, max_neg, 1.0)
+    x_left = -(max_neg * 1.52 + 0.08 * span_q) if max_neg > 0 else -0.10 * span_q
+    x_right = (max_pos * 1.52 + 0.08 * span_q) if max_pos > 0 else 0.10 * span_q
+    y_pad = max(bar_h * 1.2, 0.06 * (yhi - ylo))
+    ylo = min(ylo, min(all_adj_ys) - y_pad)
+    yhi = max(yhi, max(all_adj_ys) + y_pad)
+    ax.set_xlim(x_left, x_right)
+    ax.set_ylim(ylo, yhi)
+    ax.axvline(0, color=cs.PALETTE["spine"], lw=0.9, zorder=2)
+    ax.set_xlabel(r"热负荷 $Q$ [kW]（右：热入 / 内部热回收；左：热出）", fontsize=10.0, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_ylabel(r"温位 $T$ [$^\circ\mathrm{C}$]", fontsize=10.0, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_title(r"公用工程温位–热负荷图（$T$–$Q$）", fontsize=11.8, color=cs.PALETTE["ink"], pad=24, fontweight="bold")
+    cs.style_axes(ax, grid_axis="x")
+    handles = []
+    if any(r["kind"] == "in" for r in rows):
+        handles.append(Patch(facecolor=cs.PALETTE["red"], label="热入（加热公用工程）"))
+    if any(r["kind"] == "out" for r in rows):
+        handles.append(Patch(facecolor=cs.PALETTE["navy"], label="热出（冷却公用工程）"))
+    if any(r["kind"] == "internal" for r in rows):
+        handles.append(Patch(facecolor=cs.PALETTE["purple"], label="内部热回收"))
+    if handles:
+        ax.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1.01),
+                  ncol=len(handles), fontsize=8.4, frameon=False)
     fig.tight_layout()
-    fig.savefig(str(job / "tq.png"), dpi=170, bbox_inches="tight", facecolor="white")
+    fig.savefig(str(job / "tq.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
     plt.close(fig)
     return "tq.png"
 
 
 def _utility_exergy_chart(job: Path, terms):
     """公用工程/热负荷项：热量 Q 与热㶲 E 对比（能量品质 φ = E/Q = 1 − T0/T）。"""
+    import chartstyle as cs
     items = []
     for t in terms:
         try:
@@ -414,68 +406,77 @@ def _utility_exergy_chart(job: Path, terms):
         return None
     items.sort(key=lambda x: x["q"])
     n = len(items)
-    fig, ax = plt.subplots(figsize=(8.4, max(3.2, 0.62 * n + 1.5)), dpi=170)
+    fig, ax = plt.subplots(figsize=(9.0, max(3.6, 0.72 * n + 1.8)), dpi=cs.DEFAULT_DPI)
     from matplotlib.patches import Patch
     ymax = 0.0
     emin = 0.0
-    _dirtxt = {"in": "热入", "out": "热出", "internal": "内部热回收"}
+    _dirtxt = {"in": "热入", "out": "热出", "internal": "内回收"}
     for i, it in enumerate(items):
         _dd = it["dir"]
-        col_q = {"in": "#FFB08A", "out": "#9EC2FF", "internal": "#D3BDF5"}[_dd]
-        col_e = {"in": "#F53F3F", "out": "#165DFF", "internal": "#722ED1"}[_dd]
-        ax.barh(i + 0.19, it["q"], height=0.36, color=col_q, edgecolor="white", zorder=3)
-        ax.barh(i - 0.19, it["e"], height=0.36, color=col_e, edgecolor="white", zorder=3)
+        col_q = {"in": cs.PALETTE["red_light"], "out": cs.PALETTE["navy_light"], "internal": cs.PALETTE["purple_light"]}[_dd]
+        col_e = {"in": cs.PALETTE["red"], "out": cs.PALETTE["navy"], "internal": cs.PALETTE["purple"]}[_dd]
+        ax.barh(i + 0.19, it["q"], height=0.35, color=col_q, edgecolor="white", linewidth=0.6, zorder=3)
+        ax.barh(i - 0.19, it["e"], height=0.35, color=col_e, edgecolor="white", linewidth=0.6, zorder=3)
         phi = it["e"] / it["q"] if it["q"] > 0 else 0.0
         ymax = max(ymax, it["q"])
         emin = min(emin, it["e"])
         _ax = max(it["q"], it["e"]) if it["e"] >= 0 else it["q"]
-        ax.annotate(f"Q = {it['q']:,.1f} kW　E = {it['e']:,.2f} kW　φ = {phi:.3f}",
-                    xy=(_ax, i + 0.19), xytext=(4, 0), textcoords="offset points",
-                    va="center", ha="left", fontsize=7.5, color="#1d2129")
+        ax.annotate(rf"$Q$={it['q']:,.1f} kW   $E$={it['e']:,.2f} kW   $\varphi$={phi:.3f}",
+                    xy=(_ax, i), xytext=(6, 0), textcoords="offset points",
+                    va="center", ha="left", fontsize=7.9, color=cs.PALETTE["ink"])
     labels = []
     for it in items:
-        tv = f"  @{it['T']:.1f} °C" if it["T"] is not None else ""
+        tv = f" @{it['T']:.1f} °C" if it["T"] is not None else ""
         labels.append(f"{it['name']}{tv}（{_dirtxt[it['dir']]}）")
     ax.set_yticks(range(n))
-    ax.set_yticklabels(labels, fontsize=8.2, color="#1d2129")
-    ax.set_xlim((emin * 1.15 if emin < 0 else 0.0), ymax * 1.62 if ymax > 0 else 1.0)
+    ax.set_yticklabels(labels, fontsize=8.5, color=cs.PALETTE["ink"])
+    ax.set_xlim((emin * 1.18 if emin < 0 else 0.0), ymax * 1.72 if ymax > 0 else 1.0)
+    ax.set_ylim(-0.65, n - 0.35)
     if emin < 0:
-        ax.axvline(0, color="#86909c", lw=0.8)
-    ax.set_xlabel("热负荷 [kW]", fontsize=9.5, color="#4e5969")
-    ax.set_title("公用工程/热负荷项：热量 Q 与热㶲 E 对比（φ = E/Q = 1 − T0/T）", fontsize=11.2, color="#1d2129")
-    ax.grid(axis="x", ls=":", alpha=0.42)
-    for sp in ("top", "right"):
-        ax.spines[sp].set_visible(False)
-    handles = [Patch(facecolor="#FFB08A", label="热入 热量 Q"), Patch(facecolor="#F53F3F", label="热入 热㶲 E"),
-               Patch(facecolor="#9EC2FF", label="热出 热量 Q"), Patch(facecolor="#165DFF", label="热出 热㶲 E")]
+        ax.axvline(0, color=cs.PALETTE["spine"], lw=0.85)
+    ax.set_xlabel(r"热量 $Q$ / 热㶲 $E$ [kW]", fontsize=10.0, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_title(r"公用工程/热负荷项：热量 $Q$ 与热㶲 $E$ 对比（$\varphi = E/Q = 1 - T_0/T$）",
+                 fontsize=11.5, color=cs.PALETTE["ink"], pad=26, fontweight="bold")
+    cs.style_axes(ax, grid_axis="x")
+    handles = [
+        Patch(facecolor=cs.PALETTE["red_light"], label=r"热入 $Q$"),
+        Patch(facecolor=cs.PALETTE["red"], label=r"热入 $E$"),
+        Patch(facecolor=cs.PALETTE["navy_light"], label=r"热出 $Q$"),
+        Patch(facecolor=cs.PALETTE["navy"], label=r"热出 $E$"),
+    ]
     if any(it["dir"] == "internal" for it in items):
-        handles += [Patch(facecolor="#D3BDF5", label="内部热回收 Q"), Patch(facecolor="#722ED1", label="内部热回收 E")]
-    ax.legend(handles=handles, fontsize=7.6, frameon=False, loc="lower right", ncol=2)
+        handles += [
+            Patch(facecolor=cs.PALETTE["purple_light"], label=r"内回收 $Q$"),
+            Patch(facecolor=cs.PALETTE["purple"], label=r"内回收 $E$"),
+        ]
+    ax.legend(handles=handles, fontsize=8.2, frameon=False, loc="lower center",
+              bbox_to_anchor=(0.5, 1.01), ncol=min(6, len(handles)), columnspacing=1.1)
     fig.tight_layout()
-    fig.savefig(str(job / "utility_exergy.png"), dpi=170, bbox_inches="tight", facecolor="white")
+    fig.savefig(str(job / "utility_exergy.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
     plt.close(fig)
     return "utility_exergy.png"
 
 
 def _quality_chart(job: Path, T0: float, terms):
-    """能质系数–温度图：φ(T) = 1 − T0/T；标注各热负荷项的温位、φ 与热量·φ（同温位项合并标注）。"""
+    """能质系数–温度图：φ(T) = 1 − T0/T；按热㶲折算温位标注各热负荷项的温位、φ 与热㶲 E（同温位项合并标注）。"""
+    import chartstyle as cs
     t0c = T0 - 273.15
     # 温区按实际热负荷项动态确定：高温（>320 °C 的蒸汽/加热炉）不裁剪；低于环境的项也保留
     _tt = []
     for t in terms or []:
         try:
             _q = float(t.get("duty_kW") or 0.0)
-            _tc = t.get("process_temperature_C")
+            _tc = t.get("temperature_C")
             if _tc is None:
-                _tc = t.get("temperature_C")
+                _tc = t.get("process_temperature_C")
             _tc = float(_tc)
-            if _q > 0:
+            if abs(_q) > 1e-12 and _tc + 273.15 > 1.0:
                 _tt.append(_tc)
         except Exception:
             continue
-    tmin = min([t0c + 5.0, 20.0] + ([min(_tt) - 10.0] if _tt else []))
-    tmin = max(tmin, -120.0)
-    tmax = max([320.0] + ([max(_tt) + 20.0] if _tt else []))
+    tmin = min([t0c + 5.0, 20.0] + ([min(_tt) - 15.0] if _tt else []))
+    tmin = max(tmin, -220.0)
+    tmax = max([320.0] + ([max(_tt) + 30.0] if _tt else []))
     xs, ys = [], []
     n = 240
     for i in range(n + 1):
@@ -484,21 +485,21 @@ def _quality_chart(job: Path, T0: float, terms):
             continue
         phi = 1.0 - T0 / (tc + 273.15)
         xs.append(tc); ys.append(phi)
-    fig, ax = plt.subplots(figsize=(8.4, 4.8), dpi=170)
-    ax.plot(xs, ys, color="#165DFF", lw=2.2, zorder=3,
-            label=f"能质系数 φ(T) = 1 − T0/T（T0 = {T0:.2f} K / {t0c:.2f} °C）")
-    ax.fill_between(xs, 0, ys, color="#e8f0ff", alpha=0.55, lw=0)
-    ax.axvline(t0c, color="#86909c", ls="--", lw=0.9)
+    fig, ax = plt.subplots(figsize=(9.0, 5.2), dpi=cs.DEFAULT_DPI)
+    ax.plot(xs, ys, color=cs.PALETTE["navy"], lw=2.1, zorder=3,
+            label=rf"$\varphi(T) = 1 - T_0/T$（$T_0 = {T0:.2f}\ \mathrm{{K}}$）")
+    ax.fill_between(xs, 0, ys, color=cs.PALETTE["navy_fill"], alpha=0.65, lw=0)
+    ax.axvline(t0c, color=cs.PALETTE["muted"], ls="--", lw=0.9, zorder=2)
 
-    # 同温位（±0.5 °C）的热负荷项合并成一个标注点；低温（< T0，φ<0）项同样保留
+    # 同温位（±0.5 °C）的热负荷项合并成一个标注点；统一取 temperature_C 使 φ(T) 与表内热㶲 E=Q·φ 严格自洽
     bucket: dict = {}
-    for t in terms:
+    for t in terms or []:
         try:
             q = float(t.get("duty_kW") or 0.0)
             e_ = float(t.get("exergy_kW") or 0.0)
-            tc = t.get("process_temperature_C")
+            tc = t.get("temperature_C")
             if tc is None:
-                tc = t.get("temperature_C")
+                tc = t.get("process_temperature_C")
             tc = float(tc)
         except Exception:
             continue
@@ -508,11 +509,12 @@ def _quality_chart(job: Path, T0: float, terms):
         b = bucket.setdefault(key, {"tc": tc, "names": [], "e": 0.0, "q": 0.0, "dirs": set()})
         b["names"].append(str(t.get("connection", "")))
         b["q"] += q
-        b["e"] += e_          # 表内热㶲（按公用工程温位算；低温项为负的冷量㶲）
+        b["e"] += e_
         _d = str(t.get("direction") or "")
         b["dirs"].add(_d if _d in ("in", "out", "internal") else "out")
 
     items = []
+    used_kinds = set()
     for key in sorted(bucket):
         b = bucket[key]
         tc = b["tc"]
@@ -521,34 +523,53 @@ def _quality_chart(job: Path, T0: float, terms):
         ind = b["dirs"] == {"in"}
         outd = b["dirs"] == {"out"}
         intd = b["dirs"] == {"internal"}
-        col = "#F53F3F" if ind else ("#165DFF" if outd else ("#722ED1" if intd else "#FA8C16"))
+        used_kinds.add("in" if ind else ("out" if outd else ("internal" if intd else "mixed")))
+        col = (cs.PALETTE["red"] if ind else
+               (cs.PALETTE["navy"] if outd else
+                (cs.PALETTE["purple"] if intd else cs.PALETTE["amber"])))
         mk = "o" if ind else ("s" if outd else ("P" if intd else "D"))
-        ax.scatter([tc], [phi], s=50, c=col, marker=mk, edgecolors="white", linewidths=0.9, zorder=5)
-        nm = "/".join(b["names"]) if len(b["names"]) <= 3 else "/".join(b["names"][:2]) + f" 等{len(b['names'])}项"
-        txt = f"{nm}  {tc:.1f} °C · φ={phi:.3f} · E={e_sum:,.0f} kW"
+        ax.scatter([tc], [phi], s=54, c=col, marker=mk, edgecolors="white", linewidths=0.95, zorder=5)
+        nm = "/".join(b["names"]) if len(b["names"]) <= 2 else "/".join(b["names"][:2]) + f" 等{len(b['names'])}项"
+        txt = rf"{nm} ({tc:.1f} °C, $\varphi$={phi:.3f}, $E$={e_sum:,.0f} kW)"
         items.append((tc, phi, txt, col))
 
-    ax.set_xlim(tmin - max(6.0, 0.08 * (tmax - tmin)), tmax + 4)
-    # 纵轴按曲线 + 标注点动态取值：低温 φ<0、高温 φ>0.8 都不再被截出画布
+    # 坐标范围留足四周呼吸空间，防止边缘点标签顶框
+    xspan = max(tmax - tmin, 40.0)
+    ax.set_xlim(tmin - 0.12 * xspan, tmax + 0.16 * xspan)
     _yv = list(ys) + [it[1] for it in items]
     _ylo = min([0.0] + _yv)
     _yhi = max([0.8] + _yv)
-    _ypad = max(0.03, 0.06 * (_yhi - _ylo))
-    ax.set_ylim(_ylo - _ypad, _yhi + _ypad)
+    _yspan = max(_yhi - _ylo, 0.3)
+    if _ylo < 0.0:
+        ax.axhline(0.0, color=cs.PALETTE["spine"], ls="-", lw=0.85, alpha=0.75)
+    ax.set_ylim(_ylo - 0.12 * _yspan, min(1.08, _yhi + 0.14 * _yspan))
+    ax.set_xlabel(r"温度 $T$ [$^\circ\mathrm{C}$]", fontsize=10.2, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_ylabel(r"能质系数 $\varphi$ [–]", fontsize=10.2, color=cs.PALETTE["label"], labelpad=6)
+    ax.set_title(r"能质系数（能量品质）–温度图（$\varphi$–$T$）", fontsize=11.8, color=cs.PALETTE["ink"], pad=26, fontweight="bold")
+    cs.style_axes(ax, grid_axis="both")
+    from matplotlib.lines import Line2D
+    handles, _ = ax.get_legend_handles_labels()
+    for _k, _lbl, _col, _mk in (
+        ("in", "热入", cs.PALETTE["red"], "o"),
+        ("out", "热出", cs.PALETTE["navy"], "s"),
+        ("internal", "内部热回收", cs.PALETTE["purple"], "P"),
+        ("mixed", "同温位混合", cs.PALETTE["amber"], "D"),
+    ):
+        if _k in used_kinds:
+            handles.append(Line2D([0], [0], marker=_mk, color="w", label=_lbl,
+                                  markerfacecolor=_col, markersize=6.5))
+    ax.legend(handles=handles, fontsize=8.2, frameon=False, loc="lower center",
+              bbox_to_anchor=(0.5, 1.01), ncol=min(5, len(handles)), columnspacing=1.1)
+    # 先完成布局冻结坐标轴真实像素范围，再采样曲线障碍框并执行防重叠标注
+    fig.tight_layout()
     try:
-        _place_labels(ax, fig, items, fontsize=7.5)
+        fig.canvas.draw()
+        curve_boxes = cs.sample_curve_boxes(ax, xs, ys, pad_px=5.5, max_samples=50)
+        _place_labels(ax, fig, items, fontsize=7.6, avoid_boxes=curve_boxes)
     except Exception:
         for x, y, txt, col in items:
-            ax.annotate(txt, (x, y), xytext=(6, 8), textcoords="offset points", fontsize=7.5, color=col)
-    ax.set_xlabel("温度 T [°C]", fontsize=9.5, color="#4e5969")
-    ax.set_ylabel("能质系数 φ [–]", fontsize=9.5, color="#4e5969")
-    ax.set_title("能质系数（能量品质）–温度图 · 热量中可用㶲的比例", fontsize=11.3, color="#1d2129")
-    ax.grid(ls=":", alpha=0.42)
-    ax.legend(fontsize=8.2, frameon=False, loc="upper left")
-    for sp in ("top", "right"):
-        ax.spines[sp].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(str(job / "quality.png"), dpi=170, bbox_inches="tight", facecolor="white")
+            ax.annotate(txt, (x, y), xytext=(6, 8), textcoords="offset points", fontsize=7.6, color=col)
+    fig.savefig(str(job / "quality.png"), dpi=cs.DEFAULT_DPI, bbox_inches="tight", pad_inches=0.14, facecolor="white")
     plt.close(fig)
     return "quality.png"
 
@@ -564,19 +585,19 @@ def generate(job_dir, ean, Tamb=None) -> list:
         import matplotlib.pyplot as _plt
         plt = _plt
         from matplotlib import rcParams
-        rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-        rcParams["axes.unicode_minus"] = False
+        import chartstyle as cs
+        cs.apply_style(rcParams)
     except Exception:
         return made
 
     pts, links, by_name = _collect(ean)
     if pts:
         specs = [
-            ("th.png", "h", "T", "h [kJ/kg]", "T [°C]", "温焓图（T–h）", False, False),
-            ("ts.png", "s", "T", "s [kJ/(kg·K)]", "T [°C]", "温熵图（T–s）", False, False),
-            ("ph.png", "h", "P", "h [kJ/kg]", "p [bar]", "压焓图（p–h）", False, True),
-            ("hs.png", "s", "h", "s [kJ/(kg·K)]", "h [kJ/kg]", "焓熵图（h–s，Mollier）", False, False),
-            ("tp.png", "T", "P", "T [°C]", "p [bar]", "温压图（T–p）", False, True),
+            ("th.png", "h", "T", r"比焓 $h$ [kJ/kg]", r"温度 $T$ [$^\circ\mathrm{C}$]", r"温焓图（$T$–$h$）", False, False),
+            ("ts.png", "s", "T", r"比熵 $s$ [$\mathrm{kJ/(kg\cdot K)}$]", r"温度 $T$ [$^\circ\mathrm{C}$]", r"温熵图（$T$–$s$）", False, False),
+            ("ph.png", "h", "P", r"比焓 $h$ [kJ/kg]", r"压力 $p$ [bar]", r"压焓图（$p$–$h$）", False, True),
+            ("hs.png", "s", "h", r"比熵 $s$ [$\mathrm{kJ/(kg\cdot K)}$]", r"比焓 $h$ [kJ/kg]", r"焓熵图（$h$–$s$，Mollier）", False, False),
+            ("tp.png", "T", "P", r"温度 $T$ [$^\circ\mathrm{C}$]", r"压力 $p$ [bar]", r"温压图（$T$–$p$）", False, True),
         ]
         for fname, xk, yk, xl, yl, title, xlog, ylog in specs:
             try:
@@ -590,7 +611,7 @@ def generate(job_dir, ean, Tamb=None) -> list:
         if sum(1 for p in pts if p.get("v")) >= 2:
             try:
                 r = _chart(job, pts, links, by_name, "pv.png", "v", "P",
-                           "v [m³/kg]", "p [bar]", "压容图（p–v）· 物流状态点与过程线",
+                           r"比容 $v$ [$\mathrm{m^3/kg}$]", r"压力 $p$ [bar]", r"压容图（$p$–$v$）· 物流状态点与过程线",
                            xlog=True, ylog=True)
                 if r:
                     made.append(r)

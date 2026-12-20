@@ -122,6 +122,7 @@ body{display:flex;flex-direction:column;min-height:100vh}
     <div class="frow">
       <span class="fname" id="fname">—</span>
       <span class="fsize" id="fsize"></span>
+      <button type="button" class="btn btn-quiet btn-sm" id="cancelUpload" title="取消当前等待并重新选择文件">取消</button>
     </div>
     <div class="bar"><i id="bar"></i></div>
     <div class="stage"><span id="stage"><span class="spin"></span>准备上传…</span><span class="pct" id="pct">0%</span></div>
@@ -195,17 +196,28 @@ const fnameEl = document.getElementById("fname");
 const fsizeEl = document.getElementById("fsize");
 let pollTimer = null;
 let pollStart = 0;
+let pollErrs = 0;
+let pollInFlight = false;
+let uploadSeq = 0;
+let uploadAbort = null;
 const POLL_TIMEOUT_MS = 15 * 60 * 1000;
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
 function humanSize(n){ n=Number(n)||0; const u=["B","KB","MB","GB"]; let i=0; while(n>=1024&&i<3){n/=1024;i++;} return n.toFixed(1)+" "+u[i]; }
 function resetUI(){
+  uploadSeq += 1;
+  if(uploadAbort){ try{ uploadAbort.abort(); }catch(e){} uploadAbort = null; }
   if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
+  pollStart = 0; pollErrs = 0; pollInFlight = false;
   filecard.classList.remove("show"); errbox.style.display="none";
   zone.classList.remove("busy"); bar.style.width="2%"; pctEl.textContent="0%";
   stageEl.innerHTML='<span class="spin"></span>准备上传…';
 }
 function showError(data){
+  uploadSeq += 1;
+  if(uploadAbort){ try{ uploadAbort.abort(); }catch(e){} uploadAbort = null; }
+  if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
+  pollStart = 0; pollErrs = 0; pollInFlight = false;
   zone.classList.remove("busy");
   errbox.style.display="block";
   document.getElementById("errtitle").textContent = data.error_title || "分析失败";
@@ -215,33 +227,49 @@ function showError(data){
   if(!(data.hints || []).length) ul.style.display = "none"; else ul.style.display = "";
   filecard.classList.remove("show");
 }
-async function poll(job){
+async function poll(job, seq){
+  if(seq !== uploadSeq) return;
+  if(pollStart && Date.now() - pollStart > POLL_TIMEOUT_MS){
+    showError({error_title:"分析超时", error:"任务超过 15 分钟仍未完成，可能后台 Aspen 进程卡住或异常退出。",
+      hints:["查看任务目录下的 pipeline_stdout.log / error.log", "点右上角「停止 Aspen」结束残留进程后重新拖入文件"]});
+    return;
+  }
+  if(pollInFlight) return;
+  pollInFlight = true;
   try{
     const r = await fetch("/api/status?job=" + encodeURIComponent(job));
+    if(seq !== uploadSeq) return;
+    if(!r.ok) throw new Error("HTTP " + r.status);
     const s = await r.json();
+    if(seq !== uploadSeq) return;
+    pollErrs = 0;
     if(typeof s.progress === "number"){ bar.style.width = s.progress + "%"; pctEl.textContent = s.progress + "%"; }
-    if(s.state === "error"){ if(pollTimer){clearInterval(pollTimer); pollTimer=null;} showError(s); return; }
+    if(s.state === "error"){ showError(s); return; }
     if(s.state === "done"){
       if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
       bar.style.width = "100%"; pctEl.textContent = "100%";
       stageEl.innerHTML = "完成，正在打开报告…";
       try{ localStorage.setItem("exergy_last_job", job); }catch(e){}
-      location.href = s.report || ("/report/" + job + "/report.html");
-      return;
-    }
-    if(pollStart && Date.now() - pollStart > POLL_TIMEOUT_MS){
-      if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
-      showError({error_title:"分析超时", error:"任务超过 15 分钟仍未完成，可能后台 Aspen 进程卡住或异常退出。",
-        hints:["查看任务目录下的 pipeline_stdout.log / error.log", "点右上角「停止 Aspen」结束残留进程后重新拖入文件"]});
+      location.href = s.report || ("/report/" + encodeURIComponent(job) + "/report.html");
       return;
     }
     if(s.stage){ stageEl.innerHTML = '<span class="spin"></span>' + esc(s.stage); }
-  }catch(e){ /* 网络抖动下一次再试 */ }
+  }catch(e){
+    if(seq !== uploadSeq) return;
+    pollErrs += 1;
+    if(pollErrs >= 15){
+      showError({error_title:"与本机服务断开连接", error:"连续多次获取进度失败：" + e,
+        hints:["确认黑色命令行服务窗口仍在运行，没有被意外关闭。", "重启服务后刷新本页，可在「最近任务」里查看是否已完成。"]});
+    }
+  }finally{
+    if(seq === uploadSeq) pollInFlight = false;
+  }
 }
 async function upload(file){
   const okExt = /\.(bkp|apwz|apw)$/i.test(file.name);
   if(!okExt){ resetUI(); showError({error_title:"文件类型不支持", error:"请拖入 .bkp / .apwz / .apw 文件（收到：" + file.name + "）", hints:[]}); return; }
   resetUI();
+  const seq = uploadSeq;
   const rz = document.getElementById("resume"); if(rz) rz.style.display = "none";
   const rc = document.getElementById("recent"); if(rc) rc.style.display = "none";
   zone.classList.add("busy");
@@ -251,14 +279,26 @@ async function upload(file){
   stageEl.innerHTML = '<span class="spin"></span>正在上传文件…';
   let resp;
   try{
-    resp = await fetch("/api/upload?name=" + encodeURIComponent(file.name), {method:"POST", body:file});
-  }catch(e){ showError({error_title:"上传失败", error:String(e), hints:["确认本机服务窗口仍在运行（不要关闭黑色命令行窗口）。"]}); return; }
-  if(!resp.ok){ let t=""; try{t=await resp.text();}catch(e){} showError({error_title:"上传失败", error:"HTTP " + resp.status + " " + t, hints:[]}); return; }
-  const data = await resp.json();
+    uploadAbort = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    resp = await fetch("/api/upload?name=" + encodeURIComponent(file.name),
+      uploadAbort ? {method:"POST", body:file, signal:uploadAbort.signal} : {method:"POST", body:file});
+  }catch(e){
+    if(seq !== uploadSeq) return;
+    showError({error_title:"上传失败", error:String(e), hints:["确认本机服务窗口仍在运行（不要关闭黑色命令行窗口）。"]});
+    return;
+  }finally{
+    if(seq === uploadSeq) uploadAbort = null;
+  }
+  if(seq !== uploadSeq) return;
+  if(!resp.ok){ let t=""; try{t=await resp.text();}catch(e){} if(seq !== uploadSeq) return; showError({error_title:"上传失败", error:"HTTP " + resp.status + " " + t, hints:[]}); return; }
+  let data;
+  try{ data = await resp.json(); }catch(e){ if(seq !== uploadSeq) return; showError({error_title:"上传失败", error:"服务端返回格式异常：" + e, hints:[]}); return; }
+  if(seq !== uploadSeq) return;
   stageEl.innerHTML = '<span class="spin"></span>排队中…';
   pollStart = Date.now();
-  poll(data.job);
-  pollTimer = setInterval(() => poll(data.job), 700);
+  pollErrs = 0;
+  poll(data.job, seq);
+  pollTimer = setInterval(() => poll(data.job, seq), 700);
 }
 zone.addEventListener("click", () => fileInput.click());
 zone.addEventListener("keydown", (e) => { if(e.key==="Enter"||e.key===" "){ e.preventDefault(); fileInput.click(); } });
@@ -268,7 +308,8 @@ fileInput.addEventListener("change", () => { if(fileInput.files[0]) upload(fileI
 zone.addEventListener("drop", (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if(f) upload(f); });
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
-document.getElementById("again").addEventListener("click", resetUI);
+document.getElementById("again").addEventListener("click", () => { resetUI(); loadResume(); });
+document.getElementById("cancelUpload").addEventListener("click", () => { resetUI(); loadResume(); });
 
 /* 上次分析结果 + 最近任务：返回首页不丢已有分析 */
 async function loadResume(){
@@ -288,7 +329,7 @@ async function loadResume(){
     if(pick){
       document.getElementById("rname").textContent = pick.filename || pick.job;
       document.getElementById("rmeta").textContent = pick.job + " · " + (pick.updated || pick.uploaded || "");
-      document.getElementById("rreport").href = "/report/" + pick.job + "/report.html";
+      document.getElementById("rreport").href = "/report/" + encodeURIComponent(pick.job) + "/report.html";
       document.getElementById("resume").style.display = "flex";
       try{ localStorage.setItem("exergy_last_job", pick.job); }catch(e){}
     }
