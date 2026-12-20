@@ -65,6 +65,9 @@ def _parse_streams(self):
                 if v is None:
                     return None
                 try:
+                    if key == "p" and str(u or "").strip().lower() == "psig":
+                        # 表压 psig → 绝压：加 1 atm（14.6959 psi）
+                        return convert_to_SI("p", float(v) + 14.6959, "psi")
                     return convert_to_SI(key, v, u)
                 except Exception:
                     return None
