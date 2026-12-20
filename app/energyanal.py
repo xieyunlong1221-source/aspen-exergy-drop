@@ -210,14 +210,18 @@ def _purpose_efficiency(conns: dict, comps: dict, terms: list, T0: float = 298.1
                 if _has_util:
                     no_range = True
                     basis += "；冷却水/公用工程排热（耗散部件，不套用 60–85% 区间）"
-            elif hi_v < -0.01 or ho_v < -0.01:
-                # 低于环境温度：冷量㶲为负（冷箱、制冷蒸发器/冷凝器等）
-                cost_v = abs(hi_v) if abs(hi_v) > 0.01 else abs(ho_v)
-                if cost_v > 0.01:
-                    eta = abs(dmat) / cost_v * 100.0
-                    basis = "低于环境温度（冷量㶲）：|ΔE_物流| / |冷量㶲|（制冷/深冷，不套用常规区间）"
-                    benefit, cost = abs(dmat), cost_v
-                    no_range = True
+            elif ho_v < -0.01 and dmat > 0:
+                # 低温冷却器（制冷）：冷量㶲输入 |ho| 为代价，物流冷量㶲升 dmat 为收益
+                eta = dmat / abs(ho_v) * 100.0
+                benefit, cost = dmat, abs(ho_v)
+                basis = "低于环境温度（制冷/冷却）：ΔE_物流(升) / |冷量㶲输入|（不套用常规区间）"
+                no_range = True
+            elif hi_v < -0.01 and dmat < 0:
+                # 低温加热器（复温）：物流释放冷量㶲 |dmat| 为代价，输出冷量㶲 |hi| 为收益
+                eta = abs(hi_v) / abs(dmat) * 100.0
+                benefit, cost = abs(hi_v), abs(dmat)
+                basis = "低于环境温度（复温/冷量回收）：|冷量㶲输出| / |ΔE_物流(降)|（不套用常规区间）"
+                no_range = True
             if eta is not None and eta >= 99.5:
                 # 未指定公用工程的单股换热器按可逆换热建模（热㶲 = 物流热㶲变），≈100% 属模型口径
                 basis += "；未指定公用工程按可逆换热建模（≈100%，不含真实传热温差损失）"
