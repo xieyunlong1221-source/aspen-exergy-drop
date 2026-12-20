@@ -700,7 +700,9 @@ def build_diagnosis(out: dict) -> dict:
         add("info", "㶲改进潜力（IP）",
             f"系统㶲损 E_D = {_ed:,.1f} kW，㶲效率 ε = {_eps:.2f}%；按 IP = E_D×(1−ε) 估算，理论上最多还能减少约 {_ip:,.1f} kW 的㶲损"
             + (f"，对应单位产品㶲损 {_spec:,.0f} MJ/t" if _spec is not None else "")
-            + "。IP 只是粗略上界（未区分可避免/不可避免、内生/外生）；部件级拆分见报告页「先进㶲」模块。")
+            + "。IP 只是粗略上界（未区分可避免/不可避免、内生/外生）；部件级拆分见报告页「先进㶲」模块。"
+            + "注意：这里的 ε 是总㶲效率（含过路化学㶲），对 ε≈99% 的分离流程会把 IP 压得很小，"
+            + "优化优先级建议以 E_D 排序与「目的㶲效率」为准。")
 
     # ---- 1c) 㶲效率口径说明 + 目的㶲效率（参考口径）----
     pe = out.get("purpose_efficiency") or []
@@ -1093,8 +1095,9 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
                 dH_kW = m * (float(co["h"]) - float(ci["h"])) / 1000.0  # 物流吸热为正 → 放热为负
             except Exception:
                 continue
-            if abs(To - Ti) < 0.05 or abs(dH_kW) < 1e-6:
+            if abs(dH_kW) < 1e-6:
                 continue
+            iso = abs(To - Ti) < 0.05
             kind = "cold" if dH_kW > 0 else "hot"
             covered_blocks.add(cn)
             k += 1
@@ -1103,8 +1106,8 @@ def build_energy_analysis(job: Path, ean, boundary: dict, dtmin: float | None = 
                 "name": nm, "block": cn, "unit": cn, "kind": kind,
                 "Ts": round(Ti, 2), "Tt": round(To, 2),
                 "Q_kW": round(abs(dH_kW), 2),
-                "CP_kW_K": round(abs(dH_kW) / abs(To - Ti), 4),
-                "iso": False, "source": "exchanger",
+                "CP_kW_K": (0.0 if iso else round(abs(dH_kW) / abs(To - Ti), 4)),
+                "iso": iso, "source": "exchanger",
                 "stream_in": ci.get("name"), "stream_out": co.get("name"),
                 "utility": "", "mode": "exchanger",
             })
