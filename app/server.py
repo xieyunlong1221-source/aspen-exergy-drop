@@ -923,7 +923,15 @@ class Handler(BaseHTTPRequestHandler):
             url = str(payload.get("url") or "").strip()
             key = str(payload.get("key") or "").strip()
             if not url or not key:
-                self._json(400, {"ok": False, "error": "请填 API URL 和 API Key"})
+                # 页面不回显明文 Key：key 留空时回退读本机 app/ai_defaults.json（与 /api/ai_advice、/api/export_docx 一致）
+                try:
+                    _ad = json.loads((ROOT / "ai_defaults.json").read_text(encoding="utf-8"))
+                    url = url or str(_ad.get("url") or "").strip()
+                    key = key or str(_ad.get("key") or "").strip()
+                except Exception:
+                    pass
+            if not url or not key:
+                self._json(400, {"ok": False, "error": "请填 API URL 和 API Key（或先保存本机默认配置）"})
                 return
             if len(key) > 500 or len(url) > 500:
                 self._json(400, {"ok": False, "error": "url / key 过长"})
