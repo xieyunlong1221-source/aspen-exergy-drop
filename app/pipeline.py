@@ -131,6 +131,19 @@ def patch_units() -> None:
             ureg.define(d)
         except Exception:
             pass
+    # psig 表压：exerpy 的 convert_to_SI 把 psig 当 psi（丢 1 atm 偏移）→ 在 convert 层拦截，
+    # 源单位为 psig 时先 +1 atm（14.6959 psi）再按 psi 换算（覆盖 REF_PRES 等所有入口）
+    _orig_convert = getattr(eu, "convert", None)
+    if _orig_convert is not None and not getattr(eu, "_psig_patched", False):
+        def _convert_psig(value, from_unit, to_unit):
+            try:
+                if str(from_unit or "").strip().lower() == "psig":
+                    return _orig_convert(float(value) + 14.6959, "psi", to_unit)
+            except Exception:
+                pass
+            return _orig_convert(value, from_unit, to_unit)
+        eu.convert = _convert_psig
+        eu._psig_patched = True
     eu._autodrop_units = True
 
 
