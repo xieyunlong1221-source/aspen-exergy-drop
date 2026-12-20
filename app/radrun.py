@@ -130,15 +130,17 @@ def _press_to(v, fu, tu):
     tu = str(tu or "").strip().lower()
     if v is None:
         return None
-    if fu == "psig":
-        # 表压 → 绝压：加 1 atm（14.6959 psi）
-        v = float(v) + 14.6959
-        fu = "psi"
     if fu == tu or not tu:
         return v
     a, b = _PA.get(fu), _PA.get(tu)
     if a and b:
-        return v * a / b
+        # psig 是表压：源为表压先加 1 atm 转绝压；目标为表压最后减 1 atm
+        p_pa = float(v) * a
+        if fu == "psig":
+            p_pa += 101325.0
+        if tu == "psig":
+            p_pa -= 101325.0
+        return p_pa / b
     return v
 
 
@@ -280,6 +282,14 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
         for phase, key, flow_key, flow_u in (("L", "X", "LIQ_FLOW", fU), ("V", "Y", "VAP_FLOW", fvU)):
             fraw = _row(i, flow_key)
             if fraw is None or fraw <= 0:
+                # 级间流为 0 但该级有同相采出（如分凝器汽相采出）：用采出流量建虚拟流股，
+                # 否则该级缺相态 h/s，能量与熵平衡会漏掉这份出口
+                _pk = "PROD_LFLOW" if phase == "L" else "PROD_VFLOW"
+                _pv = _row(i, _pk)
+                if _pv is not None and _pv > 0:
+                    fraw = _pv
+                    flow_u = (units or {}).get(_pk) or flow_u
+            if fraw is None or fraw <= 0:
                 continue
             flow_kmolh = fraw * _fac(_FLOW_MOL, flow_u)
             k += 1
@@ -394,35 +404,41 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
         # 能量、熵进出
         H_in = 0.0
         S_in = 0.0
+
+        def _flow_frac(j, tot_key, prod_key):
+            """离开第 j 级的总量中流向相邻级（而非采出）的比例。采出为 0 时恒为 1。"""
+            tot = _row(j, tot_key)
+            pr = _row(j, prod_key)
+            try:
+                tot = float(tot) if tot is not None else 0.0
+                pr = float(pr) if pr is not None else 0.0
+            except Exception:
+                return 1.0
+            if tot <= 0:
+                return 0.0 if pr > 0 else 1.0
+            return max(0.0, min(1.0, (tot - pr) / tot))
+
         if i > 1:
             lo = E.get(("L", i - 1))
             if lo:
-                H_in += lo["H_W"]
-                S_in += lo["S_WK"]
+                _fr = _flow_frac(i - 1, "LIQ_FLOW", "PROD_LFLOW")
+                H_in += lo["H_W"] * _fr
+                S_in += lo["S_WK"] * _fr
         if i < n:
             vo = E.get(("V", i + 1))
             if vo:
-                H_in += vo["H_W"]
-                S_in += vo["S_WK"]
+                _fr = _flow_frac(i + 1, "VAP_FLOW", "PROD_VFLOW")
+                H_in += vo["H_W"] * _fr
+                S_in += vo["S_WK"] * _fr
         for f in feed_by_stage.get(i, []):
             mol_s = f["flow_kmolh"] / 3.6
             H_in += mol_s * f["h_J_mol"]
             S_in += mol_s * f["s_J_molK"]
         H_out = (hi["H_W"] if hi else 0.0) + (vi["H_W"] if vi else 0.0)
         S_out = (hi["S_WK"] if hi else 0.0) + (vi["S_WK"] if vi else 0.0)
-        # 级采出（侧线 / 塔顶 / 塔底采出）也是级出口：其组成与温压同该级液相/汽相，
-        # 故按同相 h_mol、s_mol × 采出摩尔流量计入 H_out / S_out（漏计会使该级焓熵不闭合）
-        for _pk, _ph in (("PROD_LFLOW", "L"), ("PROD_VFLOW", "V")):
-            _praw = _row(i, _pk)
-            if _praw is not None and _praw > 0:
-                _pu = (units or {}).get(_pk) or (fU if _ph == "L" else fvU)
-                _src = E.get((_ph, i))
-                if _src and _src.get("h_mol") is not None and _src.get("s_mol") is not None:
-                    _pmol_s = _praw * _fac(_FLOW_MOL, _pu) / 3.6   # kmol/h → mol/s
-                    H_out += _pmol_s * _src["h_mol"]
-                    S_out += _pmol_s * _src["s_mol"]
-                else:
-                    res["notes"].append(f"第 {i} 级采出 {_pk} 缺同相焓熵，未计入该级能量/熵平衡。")
+        # 注意：Aspen RadFrac 的 LIQ_FLOW(i)/VAP_FLOW(i) 是「离开第 i 级的总量」（塔釜 LIQ_FLOW(N)=PROD_LFLOW(N)、
+        # 塔顶 VAP_FLOW(1)=PROD_VFLOW(1) 可证），采出已包含在内 —— 这里不能再加 PROD_LFLOW/PROD_VFLOW，
+        # 否则重复计。采出对相邻级的影响在 H_in 侧按「离开量 − 采出」的比例扣除（见下）。
         qraw = _row(i, "DUTY")
         Q_W = (qraw * _fac(_POWER, qU)) if qraw is not None else 0.0
         resid = (H_in + Q_W) - H_out
