@@ -707,6 +707,24 @@ def build_tables_xlsx(job: Path) -> dict:
                      for x in sw]
             write_table(ws, r + 2, sh, srows, numfmt={1: "0.0", 2: "#,##0.00", 3: "#,##0.00", 4: "#,##0.00", 5: "0.0000"},
                         widths=[12, 14, 14, 16, 12, 14, 14])
+        # 目的㶲效率（收益㶲 / 代价㶲）与参考区间对照
+        pe = ea.get("purpose_efficiency") or []
+        if pe:
+            rr = ws.max_row + 2
+            ws.cell(row=rr, column=1, value="目的㶲效率（收益㶲 / 代价㶲，与文献参考区间对照）").font = BOLD_FONT
+            ws.cell(row=rr + 1, column=1,
+                    value="注：KPI 的 ε = E_P/E_F 是「总㶲效率（保留率）」，含过路物料化学㶲，对分离流程天然接近 100%；"
+                          "本表按收益㶲/代价㶲口径计算，可与文献参考区间对照。").font = SUB_FONT
+            ph = ["部件", "类型", "目的㶲效率 [%]", "收益㶲 [kW]", "代价㶲 [kW]", "计算口径",
+                  "参考区间低 [%]", "参考区间高 [%]", "是否在区间内"]
+            prows = [[p.get("component"), p.get("type"), _fnum(p.get("eta_pct")), _fnum(p.get("benefit_kW")),
+                      _fnum(p.get("cost_kW")), p.get("basis") or "",
+                      _fnum(p.get("ref_low_pct")), _fnum(p.get("ref_high_pct")),
+                      ("是" if p.get("in_range") is True else ("否" if p.get("in_range") is False else "—"))]
+                     for p in pe]
+            write_table(ws, rr + 2, ph, prows,
+                        numfmt={3: "0.00", 4: "#,##0.00", 5: "#,##0.00", 7: "0.0", 8: "0.0"},
+                        widths=[14, 20, 14, 13, 13, 30, 14, 14, 12])
 
         # 夹点问题表
         ws = wb.create_sheet("夹点问题表")
