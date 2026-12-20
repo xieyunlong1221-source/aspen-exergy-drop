@@ -490,7 +490,7 @@ def _quality_chart(job: Path, T0: float, terms):
     ax.fill_between(xs, 0, ys, color="#e8f0ff", alpha=0.55, lw=0)
     ax.axvline(t0c, color="#86909c", ls="--", lw=0.9)
 
-    # 同温位（±0.5 °C）的热负荷项合并成一个标注点
+    # 同温位（±0.5 °C）的热负荷项合并成一个标注点；低温（< T0，φ<0）项同样保留
     bucket: dict = {}
     for t in terms:
         try:
@@ -502,13 +502,13 @@ def _quality_chart(job: Path, T0: float, terms):
             tc = float(tc)
         except Exception:
             continue
-        if q <= 0 or tc <= t0c + 0.5:
+        if abs(q) <= 1e-12 or tc + 273.15 <= 1.0:
             continue
         key = round(tc * 2.0) / 2.0
-        b = bucket.setdefault(key, {"tc": tc, "names": [], "qphi": 0.0, "q": 0.0, "dirs": set()})
+        b = bucket.setdefault(key, {"tc": tc, "names": [], "e": 0.0, "q": 0.0, "dirs": set()})
         b["names"].append(str(t.get("connection", "")))
         b["q"] += q
-        b["qphi"] += e_          # 用表内热㶲（按公用工程温位算）而不是再按 process_temperature 现算 Q(1−T0/T)
+        b["e"] += e_          # 表内热㶲（按公用工程温位算；低温项为负的冷量㶲）
         _d = str(t.get("direction") or "")
         b["dirs"].add(_d if _d in ("in", "out", "internal") else "out")
 
@@ -517,7 +517,7 @@ def _quality_chart(job: Path, T0: float, terms):
         b = bucket[key]
         tc = b["tc"]
         phi = 1.0 - T0 / (tc + 273.15)
-        qphi = b["qphi"]
+        e_sum = b["e"]
         ind = b["dirs"] == {"in"}
         outd = b["dirs"] == {"out"}
         intd = b["dirs"] == {"internal"}
@@ -525,11 +525,16 @@ def _quality_chart(job: Path, T0: float, terms):
         mk = "o" if ind else ("s" if outd else ("P" if intd else "D"))
         ax.scatter([tc], [phi], s=50, c=col, marker=mk, edgecolors="white", linewidths=0.9, zorder=5)
         nm = "/".join(b["names"]) if len(b["names"]) <= 3 else "/".join(b["names"][:2]) + f" 等{len(b['names'])}项"
-        txt = f"{nm}  {tc:.1f} °C · φ={phi:.3f} · ΣQφ={qphi:,.0f} kW"
+        txt = f"{nm}  {tc:.1f} °C · φ={phi:.3f} · E={e_sum:,.0f} kW"
         items.append((tc, phi, txt, col))
 
-    ax.set_xlim(tmin - 6, tmax + 4)
-    ax.set_ylim(0, 0.80)
+    ax.set_xlim(tmin - max(6.0, 0.08 * (tmax - tmin)), tmax + 4)
+    # 纵轴按曲线 + 标注点动态取值：低温 φ<0、高温 φ>0.8 都不再被截出画布
+    _yv = list(ys) + [it[1] for it in items]
+    _ylo = min([0.0] + _yv)
+    _yhi = max([0.8] + _yv)
+    _ypad = max(0.03, 0.06 * (_yhi - _ylo))
+    ax.set_ylim(_ylo - _ypad, _yhi + _ypad)
     try:
         _place_labels(ax, fig, items, fontsize=7.5)
     except Exception:
