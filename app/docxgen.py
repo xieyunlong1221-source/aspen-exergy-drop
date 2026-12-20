@@ -760,7 +760,9 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                 run.font.size = Pt(12.5)
                 run.font.color.rgb = RGBColor.from_string(ACCENT)
 
-    _para(doc, "分析顺序：① 能量收支 → ② 夹点与余热回收 → ③ 部件㶲损失（含先进㶲）→ ④ 经济与环境 → ⑤ 图表 → ⑥ AI 分析与改进建议；文末为模型信息与诊断。",
+    _para(doc, "分析顺序：① 能量收支 → ② 夹点与余热回收 → ③ 部件㶲损失（含先进㶲）→ ④ 经济与环境 → ⑤ 图表"
+               + (" → ⑥ AI 分析与改进建议" if (with_ai and ai) else "")
+               + "；文末为模型信息与诊断。",
           size=8.8, color=MUTED, space_after=4)
 
     if data["relaxed"]:
@@ -921,7 +923,7 @@ def build_docx(job: Path, with_ai: bool = False, url: str = "", key: str = "",
                 ])
             _table(doc, ["区间 T* [°C]", "热流放热 [kW]", "冷流吸热 [kW]", "净热 [kW]", "级联流入 [kW]", "级联流出 [kW]"],
                    rows_pt, widths=[3.2, 2.6, 2.6, 2.4, 2.8, 2.8], font_size=8.5)
-            _para(doc, "注：级联热流为 0 的边界即夹点；等温流股（再沸/冷凝/相变）的潜热记在温位点上，见能源分析专页的边界明细。",
+            _para(doc, "注：级联热流为 0 的边界即夹点；等温流股（再沸/冷凝/相变）的潜热记在温位点上，边界级联明细见报告页夹点章「边界级联」与原始数据表「夹点边界级联」。",
                   size=8.3, color=FAINT)
 
         pst = ea.get("pinch_streams") or []
