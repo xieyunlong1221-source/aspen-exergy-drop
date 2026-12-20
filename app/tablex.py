@@ -170,15 +170,12 @@ def build_tables_xlsx(job: Path) -> dict:
         ["原始物流明细", "parsed.json connections：物流原始字段（T,p,m,n,v,x,h,s,e_PH,e_CH,E…）与各组分摩尔分率"],
         ["原始部件清单", "parsed.json components：部件类型（含扩展单元模型说明）与 Aspen 参数"],
         ["能量分析", "energy_summary.json：第一定律公用工程热负荷、能量闭合与熵产"],
-        ["能量指标", "energy_analysis.json：产品产量、单位产品能耗、夹点目标与节约上限、ΔTmin 灵敏度"],
-        ["夹点问题表", "energy_analysis.json pinch：移位温位 T* 区间热负荷、净热与级联热流"],
-        ["工艺流股（夹点）", "energy_analysis.json pinch_streams：热/冷流股 Ts、Tt、Q、CP 与来源"],
-        ["能量指标", "能量指标：产品产量、单位产品能耗、㶲改进潜力 IP、夹点目标与 ΔTmin 灵敏度"],
+        ["能量指标", "energy_analysis.json：产品产量、单位产品能耗、㶲改进潜力 IP、夹点目标与节约上限、ΔTmin 灵敏度"],
         ["夹点问题表", "energy_analysis.json pinch：移位温位 T* 区间热负荷、净热与级联热流"],
         ["夹点边界级联", "energy_analysis.json pinch.boundaries：各温位边界点负荷与级联热流"],
         ["工艺流股（夹点）", "energy_analysis.json pinch_streams：热/冷流股 Ts、Tt、Q、CP 与来源"],
         ["公用工程汇总", "energy_analysis.json utility_summary：按公用工程/设备的热量、热㶲、φ、内外部标记"],
-        ["ΔTmin 灵敏度", "energy_analysis.json sweep：2–40 K 公用工程目标与热回收量"],
+        ["ΔTmin灵敏度", "energy_analysis.json sweep：2–40 K 公用工程目标与热回收量"],
         ["能量诊断与建议", "energy_analysis.json diagnosis：规则化自动诊断条目、温位匹配候选、公用工程对账"],
         ["原始物流组成", "parsed.json：各物流摩尔分率与质量分率"],
         ["塔逐级剖面", "rad_job/radfrac.json：RadFrac 逐级 T/p/L/V/焓/热负荷/逐级㶲损（若有）"],
@@ -364,6 +361,10 @@ def build_tables_xlsx(job: Path) -> dict:
     r = write_table(ws, 4, hdr, rows,
                     numfmt={5: "#,##0.0000", 6: "0.00", 7: "#,##0.0000", 8: "0.0000", 9: "0.0000", 12: "0.00"},
                     widths=[16, 12, 20, 10, 14, 10, 13, 10, 12, 12, 14, 11])
+    if not rows:
+        ws.cell(row=r, column=1,
+                value="（本次模型没有公用工程/热负荷项——例如全部为工艺间换热的热泵/制冷循环；工艺流股与热回收见「工艺流股（夹点）」与「图数据·夹点曲线」）").font = SUB_FONT
+        r += 1
     # φ–T 曲线采样点（与 quality.png 相同的 201 点）
     ws.cell(row=r + 1, column=1, value=f"φ–T 曲线采样点（φ = 1 − T0/T，T0 = {T0k:.2f} K；T 从 {max(T0k - 273.15 + 5.0, 20.0):.2f} °C 到 320 °C，共 201 点）").font = BOLD_FONT
     _tmin = max(T0k - 273.15 + 5.0, 20.0)
