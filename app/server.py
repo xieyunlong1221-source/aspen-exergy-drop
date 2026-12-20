@@ -516,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 dtmin = float((query.get("dtmin") or ["10"])[0])
-                if not (0.0 <= dtmin <= 200.0):
+                if not (0.0 < dtmin <= 200.0):
                     raise ValueError("out of range")
             except Exception:
                 self._json(400, {"error": "bad dtmin"})
@@ -533,15 +533,17 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/ai_defaults":
-            out = {"url": "", "key": "", "model": "", "reasoning_effort": "high", "models": []}
+            out = {"url": "", "key": "", "has_key": False, "model": "", "reasoning_effort": "high", "models": []}
             try:
                 p = ROOT / "ai_defaults.json"
                 if p.is_file():
                     d = json.loads(p.read_text(encoding="utf-8"))
                     if isinstance(d, dict):
-                        for k in ("url", "key", "model", "reasoning_effort"):
+                        for k in ("url", "model", "reasoning_effort"):
                             if isinstance(d.get(k), str):
                                 out[k] = d[k]
+                        if isinstance(d.get("key"), str) and d["key"].strip():
+                            out["has_key"] = True     # 明文 Key 不回传前端（避免写进页面/报告）
                         if isinstance(d.get("models"), list):
                             out["models"] = [m for m in d["models"] if isinstance(m, dict) and m.get("id")]
             except Exception:
@@ -847,8 +849,11 @@ class Handler(BaseHTTPRequestHandler):
                 cur = {}
             for k in ("url", "key", "model", "reasoning_effort"):
                 v = payload.get(k)
-                if isinstance(v, str) and len(v) <= 500:
-                    cur[k] = v
+                if not isinstance(v, str) or len(v) > 500:
+                    continue
+                if k == "key" and not v.strip():
+                    continue          # 留空 = 保留原 Key（页面不回显明文 Key）
+                cur[k] = v
             if isinstance(payload.get("models"), list):
                 ms = [m for m in payload["models"] if isinstance(m, dict) and m.get("id")]
                 if ms:
@@ -999,11 +1004,11 @@ class Handler(BaseHTTPRequestHandler):
             (d / "input.bkp").write_bytes(data)
             (d / "rad_status.json").write_text(json.dumps(
                 {"state": "running", "stage": "已提交", "file": name}, ensure_ascii=False), encoding="utf-8")
-            log = open(d / "radrun_stdout.log", "ab")
-            kwargs = dict(stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), close_fds=True)
-            if sys.platform == "win32":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            subprocess.Popen([sys.executable, str(ROOT / "radrun.py"), str(d)], **kwargs)
+            with open(d / "radrun_stdout.log", "ab") as log:
+                kwargs = dict(stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), close_fds=True)
+                if sys.platform == "win32":
+                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen([sys.executable, str(ROOT / "radrun.py"), str(d)], **kwargs)
             self._json(200, {"id": jid, "file": name})
             return
 
@@ -1023,11 +1028,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             (d / "advance_auto_status.json").write_text(json.dumps(
                 {"state": "running", "stage": "已提交", "progress": 0}, ensure_ascii=False), encoding="utf-8")
-            log = open(d / "advrun_stdout.log", "ab")
-            kwargs = dict(stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), close_fds=True)
-            if sys.platform == "win32":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            subprocess.Popen([sys.executable, str(ROOT / "advrun.py"), str(d), "exergy_auto"], **kwargs)
+            with open(d / "advrun_stdout.log", "ab") as log:
+                kwargs = dict(stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), close_fds=True)
+                if sys.platform == "win32":
+                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen([sys.executable, str(ROOT / "advrun.py"), str(d), "exergy_auto"], **kwargs)
             self._json(200, {"ok": True})
             return
 
@@ -1100,11 +1105,11 @@ class Handler(BaseHTTPRequestHandler):
             _sh.copyfile(src, rd / "input.bkp")
             (rd / "rad_status.json").write_text(json.dumps(
                 {"state": "running", "stage": "已提交", "file": src.name}, ensure_ascii=False), encoding="utf-8")
-            log = open(rd / "radrun_stdout.log", "ab")
-            kwargs = dict(stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), close_fds=True)
-            if sys.platform == "win32":
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            subprocess.Popen([sys.executable, str(ROOT / "radrun.py"), str(rd)], **kwargs)
+            with open(rd / "radrun_stdout.log", "ab") as log:
+                kwargs = dict(stdout=log, stderr=subprocess.STDOUT, cwd=str(ROOT), close_fds=True)
+                if sys.platform == "win32":
+                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen([sys.executable, str(ROOT / "radrun.py"), str(rd)], **kwargs)
             self._json(200, {"ok": True, "job": d.name})
             return
 
