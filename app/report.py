@@ -164,7 +164,7 @@ if(_btnAiEx) _btnAiEx.addEventListener("click", async () => {
 /* 塔逐级剖面 */
 function dutyKW(v, u){
   if(v === null || v === undefined) return null;
-  const s = String(u || "").toLowerCase().replace(/\\s+/g, "");
+  const s = String(u || "").toLowerCase().replace(/\s+/g, "");
   let f = 4.184e-3;
   if(s === "cal/sec" || s === "cal/s") f = 4.184e-3;
   else if(s === "kcal/s") f = 4.184;
@@ -218,21 +218,27 @@ function renderRad(res){
     }
     if(rows.length){
       const w = 640, h2 = 120, pad = 30;
-      const tv = rows.map(r => r.B_TEMP).filter(v => v !== null);
+      const tcol = rows.map(r => { const e = srMap[r.stage] || {}; return (e.T_C !== undefined && e.T_C !== null) ? e.T_C : r.B_TEMP; });
+      const tv = tcol.filter(v => v !== null && v !== undefined);
       if(tv.length){
         const tmin = Math.min.apply(null, tv), tmax = Math.max.apply(null, tv);
         const X = i => pad + i * (w - 2*pad) / Math.max(1, rows.length - 1);
         const Y = v => h2 - pad - (v - tmin) / Math.max(1e-9, tmax - tmin) * (h2 - 2*pad);
-        const pts = rows.map((r, i) => r.B_TEMP === null ? null : (X(i).toFixed(1) + "," + Y(r.B_TEMP).toFixed(1))).filter(Boolean).join(" ");
+        const pts = tcol.map((v, i) => (v === null || v === undefined) ? null : (X(i).toFixed(1) + "," + Y(v).toFixed(1))).filter(Boolean).join(" ");
         h += '<svg width="' + w + '" height="' + h2 + '" style="max-width:100%;background:#FFFFFF;border:1px solid #E5E5EA;border-radius:10px;margin-top:6px"><polyline fill="none" stroke="#0071E3" stroke-width="2" points="' + pts + '"></polyline><text x="8" y="16" font-size="11" fill="#6E6E73">T 剖面 [°C]：' + tmin.toFixed(1) + ' → ' + tmax.toFixed(1) + '</text></svg>';
       }
     }
     const u = b.units || {};
     h += '<div class="tablewrap" style="max-height:380px;overflow:auto;margin-top:8px"><table class="tbl"><thead><tr><th>级</th><th>T [°C]</th><th>p [bar]</th><th>L [kmol/h]</th><th>V [kmol/h]</th><th>hL [' + aiEsc(u.LIQ_ENTH || "") + ']</th><th>hV [' + aiEsc(u.VAP_ENTH || "") + ']</th><th>Q [kW]</th><th>E_D [kW]</th><th>标记</th></tr></thead><tbody>';
     rows.forEach(r => {
-      const q = dutyKW(r.DUTY, u.DUTY);
       const e = srMap[r.stage] || {};
-      h += '<tr><td>' + r.stage + '</td><td>' + rFmt(r.B_TEMP,2) + '</td><td>' + rFmt(r.B_PRES,4) + '</td><td>' + rFmt(r.LIQ_FLOW,1) + '</td><td>' + rFmt(r.VAP_FLOW,1) + '</td><td>' + rFmt(r.LIQ_ENTH,1) + '</td><td>' + rFmt(r.VAP_ENTH,1) + '</td><td>' + (q !== null && Math.abs(q) > 1e-3 ? rFmt(q,1) : "—") + '</td><td><b>' + rFmt(e.E_D_kW,2) + '</b></td><td style="text-align:left;font-size:12px;color:#8E8E93">' + aiEsc(e.flag || "") + '</td></tr>';
+      // 优先用 stages_exergy.rows 的标准单位字段（°C / bar / kmol/h / kW），缺则退回原始值
+      const Tv = (e.T_C !== undefined && e.T_C !== null) ? e.T_C : r.B_TEMP;
+      const Pv = (e.P_bar !== undefined && e.P_bar !== null) ? e.P_bar : r.B_PRES;
+      const Lv = (e.L_kmolh !== undefined && e.L_kmolh !== null) ? e.L_kmolh : r.LIQ_FLOW;
+      const Vv = (e.V_kmolh !== undefined && e.V_kmolh !== null) ? e.V_kmolh : r.VAP_FLOW;
+      const q = (e.Q_kW !== undefined && e.Q_kW !== null) ? e.Q_kW : dutyKW(r.DUTY, u.DUTY);
+      h += '<tr><td>' + r.stage + '</td><td>' + rFmt(Tv,2) + '</td><td>' + rFmt(Pv,4) + '</td><td>' + rFmt(Lv,1) + '</td><td>' + rFmt(Vv,1) + '</td><td>' + rFmt(r.LIQ_ENTH,1) + '</td><td>' + rFmt(r.VAP_ENTH,1) + '</td><td>' + (q !== null && Math.abs(q) > 1e-3 ? rFmt(q,1) : "—") + '</td><td><b>' + rFmt(e.E_D_kW,2) + '</b></td><td style="text-align:left;font-size:12px;color:#8E8E93">' + aiEsc(e.flag || "") + '</td></tr>';
     });
     h += '</tbody></table></div>';
   });
@@ -259,9 +265,9 @@ if(_btnRadJob) _btnRadJob.addEventListener("click", async () => {
 });
 const _btnStages = document.getElementById("btnStages");
 if(_btnStages) _btnStages.addEventListener("click", async () => {
-  const lines = document.getElementById("stageCsv").value.split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
+  const lines = document.getElementById("stageCsv").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const rows = [];
-  for(const ln of lines){ const p = ln.split(/[,，\\t]+/).map(s => s.trim()); if(p.length < 3 || isNaN(parseFloat(p[0]))) continue; rows.push({stage: p[0], E_in_kW: p[1], E_out_kW: p[2]}); }
+  for(const ln of lines){ const p = ln.split(/[,，\t]+/).map(s => s.trim()); if(p.length < 3 || isNaN(parseFloat(p[0]))) continue; rows.push({stage: p[0], E_in_kW: p[1], E_out_kW: p[2]}); }
   const st = document.getElementById("stStages");
   if(!rows.length){ st.textContent = "文本区为空或格式不符：请粘贴至少一行 级号,E_in,E_out"; return; }
   st.textContent = "计算中…";
@@ -988,7 +994,7 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
                 "、净功 W_net " + f"{float(_en.get('net_work_in_kW') or 0):,.1f} kW" +
                 "、机械/电机损失 " + f"{float(_en.get('mechanical_loss_total_kW') or 0):,.1f} kW" +
                 "；进出料焓变 ΔH " + f"{float(_en.get('stream_enthalpy_change_kW') or 0):,.1f} kW" +
-                "；闭合残差（ΔH − Q_net − W_net + 机械损失）" + f"{float(_en.get('closure_residual_kW') or 0):,.1f} kW"
+                "；闭合残差（Q_net + W_net − 机械损失 − ΔH）" + f"{float(_en.get('closure_residual_kW') or 0):,.1f} kW"
                 + (f"（{100 * float(_res_rel):.2f}%）" if _res_rel is not None else "") +
                 "；系统熵产率 <b>" + f"{float(_en.get('entropy_generation_total_kW_K') or 0):,.2f} kW/K</b>"
                 + "</div>" + _tbl + _wtbl + _mtbl
@@ -1343,7 +1349,7 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
         ai_effort_opts += f'<option value="{_e}"{_sel}>{html.escape(e)}</option>'
     ai_models_json = json.dumps(ai_models, ensure_ascii=False).replace("</", "<\\/")
     v_ai_url = _esc_a(ai_def["url"])
-    v_ai_key = _esc_a(ai_def["key"])
+    v_ai_key = ""   # 明文 Key 不写进 report.html（报告文件可能被转发；后端会自动回退读本机 app/ai_defaults.json）
 
     econ_form_block = (
         '<section class="card">\n'
@@ -1376,7 +1382,7 @@ def build(*, job: Path, meta: dict, df_c, df_m, df_n, boundary, auto, ambient, n
         '下方各处「AI 填」按钮与「导出 Word（含 AI 分析）」都使用这里的设置；某项留空时回退默认配置。</p>\n'
         '  <div class="bgrid">\n'
         f'      <label>API URL<input id="ai_url" value="{v_ai_url}" placeholder="https://api.deepseek.com/v1"></label>\n'
-        f'      <label>API Key<input id="ai_key" type="password" value="{v_ai_key}" placeholder="sk-…"></label>\n'
+        f'      <label>API Key<input id="ai_key" type="password" value="{v_ai_key}" placeholder="已保存于本机、不回显；留空 = 用本机默认，填写则覆盖"></label>\n'
         f'      <label>模型<select id="ai_model">{ai_model_opts}</select></label>\n'
         f'      <label>思考强度<select id="ai_effort">{ai_effort_opts}</select></label>\n'
         '  </div>\n'
