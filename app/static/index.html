@@ -69,7 +69,9 @@ body{display:flex;flex-direction:column;min-height:100vh}
 .tips{margin-top:26px;padding:16px 18px;background:var(--card);border:1px solid var(--line);border-radius:var(--r-md);color:var(--muted);font-size:12.5px;line-height:1.85}
 .tips b{color:var(--ink);font-weight:600}
 .home-links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:20px}
+.grid.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media (max-width:720px){.feats{grid-template-columns:1fr}#recent .rname{max-width:60vw}.hero{padding-top:18px}}
+@media (max-width:680px){.grid.g2{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -164,7 +166,7 @@ body{display:flex;flex-direction:column;min-height:100vh}
   <section class="card" id="aiCard" aria-label="AI 设置">
     <h2>AI 设置 <span class="tag">API URL / Key / 模型 / 思考强度</span></h2>
     <p class="hint">配置一次全站通用（保存到本机 <code>app/ai_defaults.json</code>）；报告页里每处「AI 填」按钮与「导出 Word（含 AI 分析）」都用这套配置。不配也能用——没有 AI 的分析照样出。</p>
-    <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+    <div class="grid g2">
       <label>API URL<input id="ai_url" placeholder="https://api.deepseek.com/v1"></label>
       <label>API Key<input id="ai_key" type="password" placeholder="sk-…"></label>
       <label>模型<select id="ai_model"><option value="">（填写 Key 后点「拉取模型列表」）</option></select></label>
@@ -192,6 +194,8 @@ const pctEl = document.getElementById("pct");
 const fnameEl = document.getElementById("fname");
 const fsizeEl = document.getElementById("fsize");
 let pollTimer = null;
+let pollStart = 0;
+const POLL_TIMEOUT_MS = 15 * 60 * 1000;
 
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
 function humanSize(n){ n=Number(n)||0; const u=["B","KB","MB","GB"]; let i=0; while(n>=1024&&i<3){n/=1024;i++;} return n.toFixed(1)+" "+u[i]; }
@@ -225,7 +229,13 @@ async function poll(job){
       location.href = s.report || ("/report/" + job + "/report.html");
       return;
     }
-    if(s.stage){ stageEl.innerHTML = '<span class="spin"></span>' + s.stage; }
+    if(pollStart && Date.now() - pollStart > POLL_TIMEOUT_MS){
+      if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
+      showError({error_title:"分析超时", error:"任务超过 15 分钟仍未完成，可能后台 Aspen 进程卡住或异常退出。",
+        hints:["查看任务目录下的 pipeline_stdout.log / error.log", "点右上角「停止 Aspen」结束残留进程后重新拖入文件"]});
+      return;
+    }
+    if(s.stage){ stageEl.innerHTML = '<span class="spin"></span>' + esc(s.stage); }
   }catch(e){ /* 网络抖动下一次再试 */ }
 }
 async function upload(file){
@@ -246,6 +256,7 @@ async function upload(file){
   if(!resp.ok){ let t=""; try{t=await resp.text();}catch(e){} showError({error_title:"上传失败", error:"HTTP " + resp.status + " " + t, hints:[]}); return; }
   const data = await resp.json();
   stageEl.innerHTML = '<span class="spin"></span>排队中…';
+  pollStart = Date.now();
   poll(data.job);
   pollTimer = setInterval(() => poll(data.job), 700);
 }
@@ -274,21 +285,25 @@ async function loadResume(){
     let pick = null;
     for(const id of cands){ const j = jobs.find(x => x.job === id); if(ok(j)){ pick = j; break; } }
     if(!pick) pick = jobs.find(ok) || null;
-    if(!pick) return;
-    document.getElementById("rname").textContent = pick.filename || pick.job;
-    document.getElementById("rmeta").textContent = pick.job + " · " + (pick.updated || pick.uploaded || "");
-    document.getElementById("rreport").href = "/report/" + pick.job + "/report.html";
-    document.getElementById("resume").style.display = "flex";
-    try{ localStorage.setItem("exergy_last_job", pick.job); }catch(e){}
-    // 最近任务列表（最多 5 条，排除当前 featured）
-    const rest = jobs.filter(j => ok(j) && j.job !== pick.job).slice(0, 5);
+    if(pick){
+      document.getElementById("rname").textContent = pick.filename || pick.job;
+      document.getElementById("rmeta").textContent = pick.job + " · " + (pick.updated || pick.uploaded || "");
+      document.getElementById("rreport").href = "/report/" + pick.job + "/report.html";
+      document.getElementById("resume").style.display = "flex";
+      try{ localStorage.setItem("exergy_last_job", pick.job); }catch(e){}
+    }
+    // 最近任务列表（最多 5 条，排除当前 featured；失败任务也列出，便于看到失败记录）
+    const rest = jobs.filter(j => (ok(j) || j.state === "error") && (!pick || j.job !== pick.job)).slice(0, 5);
     if(rest.length){
       const box = document.getElementById("recentList");
       box.innerHTML = rest.slice(0, 5).map(j => {
         const id = encodeURIComponent(j.job);
+        const act = ok(j)
+          ? '<a class="btn btn-sm btn-primary" href="/report/' + id + '/report.html">报告</a>'
+          : '<span class="badge warn">失败</span>';
         return '<div class="row"><span class="rname">' + esc(j.filename || j.job) + '</span>' +
           '<span class="rmeta">' + esc(j.job) + ' · ' + esc(j.updated || j.uploaded || '') + '</span>' +
-          '<span class="rlinks"><a class="btn btn-sm btn-primary" href="/report/' + id + '/report.html">报告</a></span></div>';
+          '<span class="rlinks">' + act + '</span></div>';
       }).join("");
       document.getElementById("recent").style.display = "block";
     }
@@ -330,7 +345,7 @@ document.getElementById("ai_model").addEventListener("change", aiFillEfforts);
 document.getElementById("aiModelsBtn").addEventListener("click", async () => {
   const url = document.getElementById("ai_url").value.trim();
   const key = document.getElementById("ai_key").value.trim();
-  if(!url || !key){ aiState.textContent = "先填 API URL 和 API Key"; return; }
+  if(!url){ aiState.textContent = "先填 API URL（API Key 留空 = 用本机已保存的 Key）"; return; }
   aiState.textContent = "拉取模型列表…";
   try{
     const r = await fetch("/api/ai_models", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({url, key})});
