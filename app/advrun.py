@@ -134,17 +134,38 @@ def run(job: Path) -> None:
                     node(rf"\Data\Blocks\{blk}\Input\{fld}").Value = vals[(blk, fld)]
 
         def parse_now():
-            # 与 pipeline.from_aspen_relaxed 同款：活泼支持（黑箱）+ 化学㶲自算 + 零流量/拆分兜底
+            # 与 pipeline.from_aspen_relaxed 同款：扩展单元 + 黑箱 + 热项 + 轴功 + 化学㶲 + 零流量/拆分兜底
             from exerpy.analyses import _prepare
 
+            import units_ext
+            units_ext.install()
             pr = ap.AspenModelParser(str(work), split_physical_exergy=True)
             pr.aspen = app
             pr.parse_model()
             data = pr.get_sorted_data()
             try:
+                pl.restore_ignored_mixers(data)
+            except Exception:
+                pass
+            try:
                 T0_ = float(getattr(pr, "Tamb", None) or 298.15)
                 P0_ = float(getattr(pr, "pamb", None) or 101325.0)
-                blackbox.enrich_chemical_exergy(data, tree, T0_, P0_, "Ahrendts")
+                try:
+                    blackbox.enrich_heat_terms(data, app, T0_)
+                except Exception:
+                    pass
+                try:
+                    blackbox.enrich_shaft_power(data)
+                except Exception:
+                    pass
+                eph_ref = {}
+                try:
+                    if abs(T0_ - 298.15) > 0.5:
+                        eph_ref = blackbox.exergy_ph_at_ref(app, 298.15)
+                except Exception:
+                    eph_ref = {}
+                blackbox.enrich_chemical_exergy(data, tree, T0_, P0_, "Ahrendts",
+                                                bkp_path=str(work), eph_ref=eph_ref)
             except Exception:
                 pass
             try:
