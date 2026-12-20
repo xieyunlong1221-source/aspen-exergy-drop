@@ -59,6 +59,24 @@ def enrich_shaft_power(data: dict) -> list[str]:
                 pass
         return tot
 
+    def _mp(name, side):
+        """平均压力 [Pa]（按质量流量加权），无数据返回 None。"""
+        ps, ms = 0.0, 0.0
+        for c in conns.values():
+            if not isinstance(c, dict) or c.get("kind") != "material":
+                continue
+            if c.get(side) != name:
+                continue
+            try:
+                mm = float(c.get("m") or 0.0)
+                pp = c.get("p")
+                if mm > 0 and pp is not None:
+                    ps += mm * float(pp)
+                    ms += mm
+            except Exception:
+                pass
+        return (ps / ms) if ms > 0 else None
+
     for ctype, insts in comps.items():
         if ctype not in ("Compressor", "Pump", "Turbine") or not isinstance(insts, dict):
             continue
@@ -68,6 +86,16 @@ def enrich_shaft_power(data: dict) -> list[str]:
             dH = _mh(name, "source_component") - _mh(name, "target_component")   # W：物流焓升为正
             if abs(dH) <= 1.0:
                 continue
+            # 判向优先用压差（p_out > p_in → 压缩耗功；p_out < p_in → 膨胀做功），压力相同/缺失时退回 ΔH：
+            # 带冷却/等温压缩的压缩机可能出现 H_out ≤ H_in，仅按 ΔH 判向会把耗功误判成做功输出
+            p_in, p_out = _mp(name, "target_component"), _mp(name, "source_component")
+            dp = (p_out - p_in) if (p_in and p_out and p_in > 0) else 0.0
+            if dp > 1e-6:
+                is_comp = True
+            elif dp < -1e-6:
+                is_comp = False
+            else:
+                is_comp = dH > 0
             gas = abs(dH)
             try:
                 p_asp = float(comp.get("P")) if comp.get("P") is not None else 0.0
@@ -81,13 +109,13 @@ def enrich_shaft_power(data: dict) -> list[str]:
                 k += 1
                 nm = f"{name}_POWER{k}"
             extra = ""
-            if dH > 0:
+            if is_comp:
                 if name in has_in:
                     continue
                 _set_power_conn(data, nm, src=None, tgt=name, sconn=None, tconn=1, E_W=W)
                 kindtxt = "耗功（计入 E_F）"
                 if ctype == "Turbine":
-                    extra = "；Aspen 类型为透平但物流焓升为正，实为耗功机械"
+                    extra = "；Aspen 类型为透平但出口压力高于进口，实为耗功机械"
             else:
                 if name in has_out:
                     continue
@@ -99,7 +127,7 @@ def enrich_shaft_power(data: dict) -> list[str]:
                         c.update({"source_component": name, "source_connector": 1,
                                   "target_component": None, "target_connector": None,
                                   "energy_flow": float(W), "E": float(W)})
-                        notes.append(f"轴功连接 {cn} 方向修正：{name} 物流焓差 ΔH={dH/1000:+.1f} kW < 0（做功），"
+                        notes.append(f"轴功连接 {cn} 方向修正：{name} 出口压力低于进口 / 物流焓差 ΔH={dH/1000:+.1f} kW（做功），"
                                      f"由输入改为输出（计入 E_P），轴端功率 {W/1000:.1f} kW")
                         flipped = True
                         break
@@ -246,23 +274,40 @@ _ATOMIC = {"H": 1.008, "HE": 4.003, "LI": 6.94, "B": 10.81, "C": 12.011, "N": 14
 
 
 def _formula_mass(formula: str):
-    """从 Aspen ANAME（如 C2H4O2-1 / H2O）解析式量 kg/mol；失败 None。"""
-    import re
-
-    m = re.match(r"([A-Za-z0-9]+)", str(formula or ""))
-    if not m:
-        return None
-    f = m.group(1)
-    toks = re.findall(r"([A-Z][a-z]?)(\d*)", f)
-    if not toks:
+    """从 Aspen ANAME（如 C2H4O2-1 / H2O / Ca(OH)2 / SIO2）解析式量 kg/mol；失败 None。"""
+    at = _formula_atoms(formula)
+    if not at:
         return None
     tot = 0.0
-    for el, cnt in toks:
-        w = _ATOMIC.get(el.upper())
+    for el, n in at.items():
+        w = _ATOMIC.get(el)
         if w is None:
             return None
-        tot += w * (int(cnt) if cnt else 1)
+        tot += w * n
     return tot / 1000.0 if tot > 0 else None
+
+
+def _thermo_atoms_mw(name):
+    """用 thermo 数据库取 (原子字典, 式量 kg/mol)：对全大写 / 带括号的 Aspen ANAME（SIO2、Ca(OH)2、CO2）更可靠。
+    注意 thermo 会把两字母全大写元素名（PB、SN）误认成化合物（B+P、N+S）→ 两字母全大写直接按单质元素处理。"""
+    import re as _re
+    nm = str(name or "").strip()
+    if not nm:
+        return None, None
+    letters = _re.sub(r"[^A-Za-z]", "", nm)
+    # 两字母全大写元素名：thermo 对 PB/SN/SI 会误认成化合物（B+P、N+S、H+I+S）、对 NA/CA/AL 直接失败
+    if (letters.isupper() and len(letters) == 2 and _ATOMIC.get(letters) is not None
+            and not any(ch.isdigit() for ch in nm)
+            and letters in {"PB", "SN", "SI", "NA", "CA", "AL", "MG", "ZN", "MN", "CR",
+                            "AG", "AU", "PT", "HG", "TI", "BA", "SR", "LI"}):
+        return {letters: 1}, _ATOMIC[letters] / 1000.0
+    try:
+        from thermo.chemical import Chemical
+        c = Chemical(nm)
+        at = {str(k).upper(): int(v) for k, v in dict(c.atoms).items()}
+        return (at or None), (float(c.MW) / 1000.0)   # thermo 的 MW 为 g/mol → kg/mol
+    except Exception:
+        return None, None
 
 
 # Model II 参考环境标准化学㶲（kJ/mol，液态，298.15 K）
@@ -574,11 +619,19 @@ def enrich_chemical_exergy(data: dict, tree, Tamb: float, pamb: float,
                 except Exception:
                     e0 = None
         cands_f = [dbn.replace("-", " ") if dbn else None, aname, cid]
-        atoms = (_formula_atoms(formula) or _formula_atoms(aname) or _formula_atoms(cid)
+        atoms = mw_t = None
+        for _nm in (aname, dbn, cid):
+            if not _nm:
+                continue
+            _a, _m = _thermo_atoms_mw(_nm)
+            if _a:
+                atoms = atoms or _a
+                mw_t = mw_t or _m
+        atoms = (atoms or _formula_atoms(formula) or _formula_atoms(aname) or _formula_atoms(cid)
                  or _formula_atoms(_thermo_formula([x for x in cands_f if x])))
         if formula is None and atoms:
             formula = _thermo_formula([x for x in cands_f if x])
-        mw = _MW_KG_MOL.get(key) or _formula_mass(formula) or _formula_mass(aname) or _formula_mass(cid)
+        mw = _MW_KG_MOL.get(key) or mw_t or _formula_mass(formula) or _formula_mass(aname) or _formula_mass(cid)
         info[cid] = {"key": key, "e0": e0, "src": src, "mw": mw, "formula": formula, "atoms": atoms}
 
     params = _parse_nrtl_params(bkp_path)
@@ -752,20 +805,72 @@ def _block_T(data, name, T0):
 
 
 def _formula_atoms(formula):
+    """化学式 → {元素: 原子数}。支持括号（Ca(OH)2、Al2(SO4)3）与 Aspen 全大写 ANAME（SIO2、AL2O3）；
+    解析不了返回 None（不再静默截断括号或把 CU/SIO2 误拆成 C+U / S+I+O）。"""
     import re
 
-    m = re.match(r"([A-Za-z0-9]+)", str(formula or ""))
-    if not m:
+    s = str(formula or "").strip().replace(" ", "")
+    m0 = re.match(r"[A-Za-z0-9()]+", s)
+    if not m0:
         return None
-    toks = re.findall(r"([A-Z][a-z]?)(\d*)", m.group(1))
+    s = m0.group(0)
+    # 括号展开（支持嵌套）：把最内层 (group)n 反复替换为 group 重复 n 次
+    for _ in range(30):
+        m = re.search(r"\(([^()]+)\)(\d*)", s)
+        if not m:
+            break
+        grp = m.group(1)
+        cnt = int(m.group(2)) if m.group(2) else 1
+        s = s[:m.start()] + grp * cnt + s[m.end():]
+    if "(" in s or ")" in s:
+        return None
+    letters = re.sub(r"[0-9]", "", s)
+    if not letters:
+        return None
+    toks = []
+    _TWO_PREF = {"SI", "AL", "CA", "NA", "CL", "MG", "FE", "CU", "NI", "ZN", "MN", "CR",
+                 "PB", "SN", "AG", "AU", "PT", "HG", "TI", "BA", "SR", "LI", "BR"}
+    if letters.isupper() and len(letters) > 1:
+        # 全大写（Aspen ANAME）：
+        #   · 无数字的两字母且本身是元素符号（PB/SN/CU/NI/CS…）→ 直接按元素；
+        #   · 其余按白名单贪心匹配两位元素（SIO2→Si+O2、AL2O3→Al2+O3；CO2/CS2/SO2 不在白名单 → C+O2/C+S2/S+O2）
+        if len(letters) == 2 and _ATOMIC.get(letters) is not None and not re.search(r"\d", s):
+            toks = [(letters, "")]
+        if not toks:
+            i = 0
+            while i < len(s):
+                if s[i].isdigit():
+                    j = i
+                    while j < len(s) and s[j].isdigit():
+                        j += 1
+                    if not toks:
+                        return None
+                    toks[-1] = (toks[-1][0], s[i:j])
+                    i = j
+                    continue
+                if (i + 1 < len(s) and s[i + 1].isalpha()
+                        and s[i:i + 2].upper() in _TWO_PREF):
+                    toks.append((s[i:i + 2].upper(), ""))
+                    i += 2
+                else:
+                    toks.append((s[i].upper(), ""))
+                    i += 1
+    else:
+        i = 0
+        while i < len(s):
+            m = re.match(r"([A-Za-z][a-z]?)(\d*)", s[i:])
+            if not m:
+                return None
+            toks.append((m.group(1).upper(), m.group(2)))
+            i += m.end()
     if not toks:
         return None
     d = {}
     for el, cnt in toks:
-        if _ATOMIC.get(el.upper()) is None:
+        if _ATOMIC.get(el) is None:
             return None
-        d[el.upper()] = d.get(el.upper(), 0) + (int(cnt) if cnt else 1)
-    return d
+        d[el] = d.get(el, 0) + (int(cnt) if cnt else 1)
+    return d or None
 
 
 def audit_mass_element_balance(data: dict, tree, tol: float = 1e-3) -> list[str]:
@@ -792,8 +897,14 @@ def audit_mass_element_balance(data: dict, tree, tol: float = 1e-3) -> list[str]
                     formula = str(nd.Value)
             except Exception:
                 formula = None
-            atoms[cid] = _formula_atoms(formula) or _formula_atoms(cid)
-            mws[cid] = _formula_mass(formula) or _formula_mass(cid)
+            _a = _m = None
+            for _nm in (formula, cid):
+                if _nm:
+                    _a, _m = _thermo_atoms_mw(_nm)
+                    if _a:
+                        break
+            atoms[cid] = _a or _formula_atoms(formula) or _formula_atoms(cid)
+            mws[cid] = _m or _formula_mass(formula) or _formula_mass(cid)
         m_in: dict = {}
         m_out: dict = {}
         el_in: dict = {}
@@ -1254,6 +1365,15 @@ def enrich_heat_terms(data: dict, app, T0: float) -> list[str]:
     except Exception as e:
         notes.append(f"热回收对识别失败（忽略，按独立换热器处理）：{e}")
 
+    # 标记热项连接（供 auto_boundary 区分「热输出→E_L」与「轴功输出→E_P」）
+    try:
+        _cn = data.get('connections') or {}
+        for _t in terms:
+            _c = _cn.get(str(_t.get('connection') or ''))
+            if isinstance(_c, dict):
+                _c['_is_heat'] = True
+    except Exception:
+        pass
     global LAST_HEAT_TERMS
     LAST_HEAT_TERMS = terms
     return notes
