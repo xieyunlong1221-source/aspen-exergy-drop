@@ -368,18 +368,22 @@ def _tq_chart(job: Path, terms):
             continue
         if q <= 0:
             continue
-        is_in = t.get("direction") == "in"
+        d_ = str(t.get("direction") or "")
+        is_in = d_ == "in"
+        is_int = d_ == "internal"
         ys.append(y)
-        ax.barh(y, q if is_in else -q, height=2.4, color="#F53F3F" if is_in else "#165DFF",
-                alpha=0.80, edgecolor="white")
-        ax.annotate(f"{t.get('connection', '')}  {q:,.0f} kW", xy=(q if is_in else -q, y),
-                    xytext=(4 if is_in else -4, 3), textcoords="offset points",
-                    ha="left" if is_in else "right", fontsize=7.6, color="#1d2129")
+        xv = q if (is_in or is_int) else -q
+        col_ = "#722ED1" if is_int else ("#F53F3F" if is_in else "#165DFF")
+        ax.barh(y, xv, height=2.4, color=col_, alpha=0.80, edgecolor="white")
+        _lbl = f"{t.get('connection', '')}  {q:,.0f} kW" + ("（内部热回收）" if is_int else "")
+        ax.annotate(_lbl, xy=(xv, y),
+                    xytext=(4 if (is_in or is_int) else -4, 3), textcoords="offset points",
+                    ha="left" if (is_in or is_int) else "right", fontsize=7.6, color="#1d2129")
     if not ys:
         plt.close(fig)
         return None
     ax.axvline(0, color="#86909c", lw=0.8)
-    ax.set_xlabel("热负荷 [kW]（右：热入 / 左：热出）", fontsize=9.5, color="#4e5969")
+    ax.set_xlabel("热负荷 [kW]（右：热入 / 紫色：内部热回收 / 左：热出）", fontsize=9.5, color="#4e5969")
     ax.set_ylabel("温位 T [°C]", fontsize=9.5, color="#4e5969")
     ax.set_title("公用工程温位–热负荷图（T–Q）", fontsize=11.5, color="#1d2129")
     ax.grid(axis="x", ls=":", alpha=0.42)
@@ -402,8 +406,9 @@ def _utility_exergy_chart(job: Path, terms):
             continue
         if q <= 0:
             continue
-        items.append({"name": str(t.get("connection") or ""), "q": q, "e": max(0.0, e),
-                      "dir": "in" if t.get("direction") == "in" else "out",
+        _d = str(t.get("direction") or "")
+        items.append({"name": str(t.get("connection") or ""), "q": q, "e": e,   # 保留符号：低于环境温度为负（冷量㶲）
+                      "dir": _d if _d in ("in", "out", "internal") else "out",
                       "T": _f(t.get("temperature_C"))})
     if not items:
         return None
@@ -412,23 +417,30 @@ def _utility_exergy_chart(job: Path, terms):
     fig, ax = plt.subplots(figsize=(8.4, max(3.2, 0.62 * n + 1.5)), dpi=170)
     from matplotlib.patches import Patch
     ymax = 0.0
+    emin = 0.0
+    _dirtxt = {"in": "热入", "out": "热出", "internal": "内部热回收"}
     for i, it in enumerate(items):
-        col_q = "#FFB08A" if it["dir"] == "in" else "#9EC2FF"
-        col_e = "#F53F3F" if it["dir"] == "in" else "#165DFF"
+        _dd = it["dir"]
+        col_q = {"in": "#FFB08A", "out": "#9EC2FF", "internal": "#D3BDF5"}[_dd]
+        col_e = {"in": "#F53F3F", "out": "#165DFF", "internal": "#722ED1"}[_dd]
         ax.barh(i + 0.19, it["q"], height=0.36, color=col_q, edgecolor="white", zorder=3)
         ax.barh(i - 0.19, it["e"], height=0.36, color=col_e, edgecolor="white", zorder=3)
         phi = it["e"] / it["q"] if it["q"] > 0 else 0.0
         ymax = max(ymax, it["q"])
+        emin = min(emin, it["e"])
+        _ax = max(it["q"], it["e"]) if it["e"] >= 0 else it["q"]
         ax.annotate(f"Q = {it['q']:,.1f} kW　E = {it['e']:,.2f} kW　φ = {phi:.3f}",
-                    xy=(it["q"], i + 0.19), xytext=(4, 0), textcoords="offset points",
+                    xy=(_ax, i + 0.19), xytext=(4, 0), textcoords="offset points",
                     va="center", ha="left", fontsize=7.5, color="#1d2129")
     labels = []
     for it in items:
         tv = f"  @{it['T']:.1f} °C" if it["T"] is not None else ""
-        labels.append(f"{it['name']}{tv}（{'热入' if it['dir'] == 'in' else '热出'}）")
+        labels.append(f"{it['name']}{tv}（{_dirtxt[it['dir']]}）")
     ax.set_yticks(range(n))
     ax.set_yticklabels(labels, fontsize=8.2, color="#1d2129")
-    ax.set_xlim(0, ymax * 1.62 if ymax > 0 else 1.0)
+    ax.set_xlim((emin * 1.15 if emin < 0 else 0.0), ymax * 1.62 if ymax > 0 else 1.0)
+    if emin < 0:
+        ax.axvline(0, color="#86909c", lw=0.8)
     ax.set_xlabel("热负荷 [kW]", fontsize=9.5, color="#4e5969")
     ax.set_title("公用工程/热负荷项：热量 Q 与热㶲 E 对比（φ = E/Q = 1 − T0/T）", fontsize=11.2, color="#1d2129")
     ax.grid(axis="x", ls=":", alpha=0.42)
@@ -436,6 +448,8 @@ def _utility_exergy_chart(job: Path, terms):
         ax.spines[sp].set_visible(False)
     handles = [Patch(facecolor="#FFB08A", label="热入 热量 Q"), Patch(facecolor="#F53F3F", label="热入 热㶲 E"),
                Patch(facecolor="#9EC2FF", label="热出 热量 Q"), Patch(facecolor="#165DFF", label="热出 热㶲 E")]
+    if any(it["dir"] == "internal" for it in items):
+        handles += [Patch(facecolor="#D3BDF5", label="内部热回收 Q"), Patch(facecolor="#722ED1", label="内部热回收 E")]
     ax.legend(handles=handles, fontsize=7.6, frameon=False, loc="lower right", ncol=2)
     fig.tight_layout()
     fig.savefig(str(job / "utility_exergy.png"), dpi=170, bbox_inches="tight", facecolor="white")
@@ -446,12 +460,28 @@ def _utility_exergy_chart(job: Path, terms):
 def _quality_chart(job: Path, T0: float, terms):
     """能质系数–温度图：φ(T) = 1 − T0/T；标注各热负荷项的温位、φ 与热量·φ（同温位项合并标注）。"""
     t0c = T0 - 273.15
-    tmin = max(t0c + 5.0, 20.0)
-    tmax = 320.0
+    # 温区按实际热负荷项动态确定：高温（>320 °C 的蒸汽/加热炉）不裁剪；低于环境的项也保留
+    _tt = []
+    for t in terms or []:
+        try:
+            _q = float(t.get("duty_kW") or 0.0)
+            _tc = t.get("process_temperature_C")
+            if _tc is None:
+                _tc = t.get("temperature_C")
+            _tc = float(_tc)
+            if _q > 0:
+                _tt.append(_tc)
+        except Exception:
+            continue
+    tmin = min([t0c + 5.0, 20.0] + ([min(_tt) - 10.0] if _tt else []))
+    tmin = max(tmin, -120.0)
+    tmax = max([320.0] + ([max(_tt) + 20.0] if _tt else []))
     xs, ys = [], []
-    n = 200
+    n = 240
     for i in range(n + 1):
         tc = tmin + (tmax - tmin) * i / n
+        if tc + 273.15 <= 1.0:
+            continue
         phi = 1.0 - T0 / (tc + 273.15)
         xs.append(tc); ys.append(phi)
     fig, ax = plt.subplots(figsize=(8.4, 4.8), dpi=170)
@@ -465,6 +495,7 @@ def _quality_chart(job: Path, T0: float, terms):
     for t in terms:
         try:
             q = float(t.get("duty_kW") or 0.0)
+            e_ = float(t.get("exergy_kW") or 0.0)
             tc = t.get("process_temperature_C")
             if tc is None:
                 tc = t.get("temperature_C")
@@ -477,18 +508,21 @@ def _quality_chart(job: Path, T0: float, terms):
         b = bucket.setdefault(key, {"tc": tc, "names": [], "qphi": 0.0, "q": 0.0, "dirs": set()})
         b["names"].append(str(t.get("connection", "")))
         b["q"] += q
-        b["dirs"].add("in" if t.get("direction") == "in" else "out")
+        b["qphi"] += e_          # 用表内热㶲（按公用工程温位算）而不是再按 process_temperature 现算 Q(1−T0/T)
+        _d = str(t.get("direction") or "")
+        b["dirs"].add(_d if _d in ("in", "out", "internal") else "out")
 
     items = []
     for key in sorted(bucket):
         b = bucket[key]
         tc = b["tc"]
         phi = 1.0 - T0 / (tc + 273.15)
-        qphi = b["q"] * phi
+        qphi = b["qphi"]
         ind = b["dirs"] == {"in"}
         outd = b["dirs"] == {"out"}
-        col = "#F53F3F" if ind else ("#165DFF" if outd else "#722ED1")
-        mk = "o" if ind else ("s" if outd else "D")
+        intd = b["dirs"] == {"internal"}
+        col = "#F53F3F" if ind else ("#165DFF" if outd else ("#722ED1" if intd else "#FA8C16"))
+        mk = "o" if ind else ("s" if outd else ("P" if intd else "D"))
         ax.scatter([tc], [phi], s=50, c=col, marker=mk, edgecolors="white", linewidths=0.9, zorder=5)
         nm = "/".join(b["names"]) if len(b["names"]) <= 3 else "/".join(b["names"][:2]) + f" 等{len(b['names'])}项"
         txt = f"{nm}  {tc:.1f} °C · φ={phi:.3f} · ΣQφ={qphi:,.0f} kW"
