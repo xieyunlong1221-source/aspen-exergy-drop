@@ -174,6 +174,34 @@ def _fac(table, unit, default=1.0):
     return table.get(_u(unit), default)
 
 
+def _comp_mw_kg_kmol(comps):
+    """组分分子量（kg/kmol）：thermo 按名称 → blackbox 常见别名表；取不到返回 None。"""
+    out = {}
+    Chemical = None
+    try:
+        from thermo.chemical import Chemical as _C
+        Chemical = _C
+    except Exception:
+        Chemical = None
+    for c in comps:
+        v = None
+        if Chemical is not None:
+            try:
+                v = float(Chemical(str(c)).MW)  # thermo 的 MW 为 g/mol，数值即 kg/kmol
+            except Exception:
+                v = None
+        if v is None:
+            try:
+                import blackbox
+                w = blackbox._MW_KG_MOL.get(blackbox._norm_key(str(c)))
+                if w:
+                    v = float(w) * 1000.0
+            except Exception:
+                v = None
+        out[c] = v
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # 虚拟单相闪蒸 + 逐级㶲损
 # --------------------------------------------------------------------------- #
@@ -308,23 +336,47 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
                 tu = tn.UnitString or "C"
                 pu = pn.UnitString or "bar"
             okc = True
-            # 虚拟流股 FLOW 节点按其自身单位写入（通常 kmol/hr；若模型用 kmol/s、lbmol/hr 等需换算）
-            _fconv = 1.0
-            _nd0 = tree.FindNode(b + rf"\FLOW\MIXED\{comps[0]}") if comps else None
-            if _nd0 is not None:
-                _fu_node = str(_nd0.UnitString or "").strip().lower().replace(" ", "")
-                _fconv = {"kmol/hr": 1.0, "kmol/h": 1.0, "kgmol/hr": 1.0, "kgmol/h": 1.0,
+            # 虚拟流股 FLOW 节点按其自身单位写入：
+            #   摩尔基准（kmol/hr、lbmol/hr 等）→ x_i × 总摩尔流量；
+            #   质量基准（lb/hr、kg/hr 等，英制/质量输入模型）→ x_i × MW_i × 总摩尔流量
+            #   （否则摩尔分数被当成质量流量，虚拟流股组成变成质量分数 → 焓/熵偏差、能量不闭合）
+            _MOL_UNITS = {"kmol/hr": 1.0, "kmol/h": 1.0, "kgmol/hr": 1.0, "kgmol/h": 1.0,
                           "kmol/sec": 1.0 / 3600.0, "kmol/s": 1.0 / 3600.0, "kgmol/sec": 1.0 / 3600.0,
                           "mol/hr": 1000.0, "mol/h": 1000.0, "gmol/hr": 1000.0,
                           "mol/sec": 1000.0 / 3600.0, "mol/s": 1000.0 / 3600.0,
-                          "lbmol/hr": 2.2046226, "lbmol/sec": 2.2046226 / 3600.0}.get(_fu_node, 1.0)
+                          "lbmol/hr": 2.2046226, "lbmol/sec": 2.2046226 / 3600.0}
+            _MASS_UNITS = {"kg/hr": 1.0, "kg/h": 1.0, "kg/s": 1.0 / 3600.0, "kg/sec": 1.0 / 3600.0,
+                           "lb/hr": 2.2046226, "lb/s": 2.2046226 / 3600.0, "lb/sec": 2.2046226 / 3600.0,
+                           "g/s": 1000.0 / 3600.0, "g/hr": 1000.0}
+            _fconv = 1.0
+            _mass_basis = False
+            _mws = None
+            _nd0 = tree.FindNode(b + rf"\FLOW\MIXED\{comps[0]}") if comps else None
+            if _nd0 is not None:
+                _fu_node = str(_nd0.UnitString or "").strip().lower().replace(" ", "")
+                if _fu_node in _MASS_UNITS:
+                    _mass_basis = True
+                    _fconv = _MASS_UNITS[_fu_node]
+                    _mws = _comp_mw_kg_kmol(comps)
+                    _miss_mw = [c for c in comps if _mws.get(c) is None]
+                    if _miss_mw:
+                        res["notes"].append("虚拟流股流量基准为质量单位（" + _fu_node + "），但以下组分取不到分子量，"
+                                            "该级按数值原样写入（组成可能有偏差）：" + ", ".join(_miss_mw[:8]))
+                        _mass_basis = False
+                        _fconv = 1.0
+                else:
+                    _fconv = _MOL_UNITS.get(_fu_node, 1.0)
             for c in comps:
                 nd = tree.FindNode(b + rf"\FLOW\MIXED\{c}")
                 if nd is None:
                     okc = False
                     break
                 try:
-                    nd.Value = float((X if phase == "L" else Y)[i][c]) * flow_kmolh * _fconv
+                    _x = float((X if phase == "L" else Y)[i][c])
+                    if _mass_basis:
+                        nd.Value = _x * _mws[c] * flow_kmolh * _fconv   # kg/kmol × kmol/h × (kg/h→目标单位)
+                    else:
+                        nd.Value = _x * flow_kmolh * _fconv
                 except Exception:
                     okc = False
                     break
@@ -405,40 +457,40 @@ def compute_stage_exergy(app, tree, blk, rows, units, T0):
         H_in = 0.0
         S_in = 0.0
 
-        def _flow_frac(j, tot_key, prod_key):
-            """离开第 j 级的总量中流向相邻级（而非采出）的比例。采出为 0 时恒为 1。"""
-            tot = _row(j, tot_key)
-            pr = _row(j, prod_key)
-            try:
-                tot = float(tot) if tot is not None else 0.0
-                pr = float(pr) if pr is not None else 0.0
-            except Exception:
-                return 1.0
-            if tot <= 0:
-                return 0.0 if pr > 0 else 1.0
-            return max(0.0, min(1.0, (tot - pr) / tot))
-
+        # 级间流：Aspen RadFrac 的 LIQ_FLOW(i)/VAP_FLOW(i) 是「离开第 i 级流向相邻级的量」——
+        # 实测带全凝器 + 回流比 R=2 的塔：LIQ_FLOW(1)=66.26=2×33.13（回流量，不含馏出液 D=33.13，
+        # V2=99.39=L+D）；塔釜 LIQ_FLOW(N)=塔釜采出、无冷凝器塔顶 VAP_FLOW(1)=汽相采出。
+        # 所以相邻级进出直接用 LIQ_FLOW(i−1) / VAP_FLOW(i+1)，不按采出比例扣减。
         if i > 1:
             lo = E.get(("L", i - 1))
             if lo:
-                _fr = _flow_frac(i - 1, "LIQ_FLOW", "PROD_LFLOW")
-                H_in += lo["H_W"] * _fr
-                S_in += lo["S_WK"] * _fr
+                H_in += lo["H_W"]
+                S_in += lo["S_WK"]
         if i < n:
             vo = E.get(("V", i + 1))
             if vo:
-                _fr = _flow_frac(i + 1, "VAP_FLOW", "PROD_VFLOW")
-                H_in += vo["H_W"] * _fr
-                S_in += vo["S_WK"] * _fr
+                H_in += vo["H_W"]
+                S_in += vo["S_WK"]
         for f in feed_by_stage.get(i, []):
             mol_s = f["flow_kmolh"] / 3.6
             H_in += mol_s * f["h_J_mol"]
             S_in += mol_s * f["s_J_molK"]
         H_out = (hi["H_W"] if hi else 0.0) + (vi["H_W"] if vi else 0.0)
         S_out = (hi["S_WK"] if hi else 0.0) + (vi["S_WK"] if vi else 0.0)
-        # 注意：Aspen RadFrac 的 LIQ_FLOW(i)/VAP_FLOW(i) 是「离开第 i 级的总量」（塔釜 LIQ_FLOW(N)=PROD_LFLOW(N)、
-        # 塔顶 VAP_FLOW(1)=PROD_VFLOW(1) 可证），采出已包含在内 —— 这里不能再加 PROD_LFLOW/PROD_VFLOW，
-        # 否则重复计。采出对相邻级的影响在 H_in 侧按「离开量 − 采出」的比例扣除（见下）。
+        # 采出：塔顶汽相采出（VAP_FLOW(1)=PROD_VFLOW(1)）与塔釜液相采出（LIQ_FLOW(N)=PROD_LFLOW(N)）已含在
+        # 级间流里，不能再加；只有中间级的侧线采出（液相 i<n、汽相 i>1）是额外出口，需补进 H_out/S_out
+        if i < n:
+            _pl = _row(i, "PROD_LFLOW")
+            if _pl is not None and _pl > 0 and hi and hi.get("h_mol") is not None and hi.get("s_mol") is not None:
+                _pm = _pl * _fac(_FLOW_MOL, (units or {}).get("PROD_LFLOW") or fU) / 3.6   # kmol/h → mol/s
+                H_out += _pm * hi["h_mol"]
+                S_out += _pm * hi["s_mol"]
+        if i > 1:
+            _pv = _row(i, "PROD_VFLOW")
+            if _pv is not None and _pv > 0 and vi and vi.get("h_mol") is not None and vi.get("s_mol") is not None:
+                _pm = _pv * _fac(_FLOW_MOL, (units or {}).get("PROD_VFLOW") or fvU) / 3.6
+                H_out += _pm * vi["h_mol"]
+                S_out += _pm * vi["s_mol"]
         qraw = _row(i, "DUTY")
         Q_W = (qraw * _fac(_POWER, qU)) if qraw is not None else 0.0
         resid = (H_in + Q_W) - H_out
