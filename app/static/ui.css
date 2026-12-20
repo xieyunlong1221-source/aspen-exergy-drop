@@ -251,6 +251,9 @@ footer.ui-foot{margin-top:34px;padding-top:18px;border-top:1px solid var(--line)
   :root{--line:rgba(0,0,0,.45);--line-strong:rgba(0,0,0,.7);--muted:#3A3A3C;--faint:#4E4E52}
   .card,.kpi{border-width:2px}
 }
+@media (prefers-contrast: more) and (prefers-color-scheme: dark){
+  :root{--line:rgba(255,255,255,.55);--line-strong:rgba(255,255,255,.85);--muted:#D8D8DC;--faint:#C4C4C8}
+}
 
 /* ---------- help sheet ---------- */
 .ui-help-btn{position:fixed;right:22px;bottom:80px;z-index:70;width:44px;height:44px;border-radius:50%;padding:0;min-height:0;
